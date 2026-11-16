@@ -492,3 +492,15 @@ export interface RestoreResult {
   statementsExecuted: number;
   message: string;
 }
+
+export interface DashboardSaveSlot {
+  id: string;
+  title: string;
+  savedAt: string;
+  database: string;
+  pagesCount: number;
+  visualsCount: number;
+  width: number;
+  height: number;
+  data: any;
+}

@@ -35,7 +35,8 @@ import {
   DatabaseBackup,
   PowerBiWidgetType,
   VisualFormattingConfig,
-  VisualAnalyticsConfig
+  VisualAnalyticsConfig,
+  DashboardSaveSlot
 } from './models/dbms.models';
 
 @Component({
@@ -223,7 +224,11 @@ export class AppComponent implements OnInit {
     if ((event.ctrlKey || event.metaKey) && (event.key === 's' || event.key === 'S')) {
       if (this.activeTab === 'bi' || this.activeTab === 'reporting') {
         event.preventDefault();
-        this.saveDashboardToFile(event.shiftKey);
+        if (event.shiftKey) {
+          this.exportActiveDashboardToDevice();
+        } else {
+          this.quickSaveDashboardState();
+        }
         return;
       }
     }
@@ -605,6 +610,7 @@ export class AppComponent implements OnInit {
     (window as any).app = this;
     this.loadTabsFromStorage();
     this.loadDashboardPagesFromStorage();
+    this.loadSaveSlotsFromStorage();
     const savedConnId = localStorage.getItem('dbms_active_connection_id') || undefined;
     const savedDbName = localStorage.getItem('dbms_active_database_name') || undefined;
     const savedTableName = localStorage.getItem('dbms_active_table_name') || undefined;
@@ -2336,9 +2342,35 @@ export class AppComponent implements OnInit {
     valueFormat: 'number'
   };
 
-  // Fixed bounded Power BI sheet dimensions (1280 x 720 / 16:9 Standard)
-  canvasSheetWidth: number = 1280;
-  canvasSheetHeight: number = 720;
+  // Enlarged bounded Power BI sheet dimensions (Default 1600 x 900)
+  canvasSheetWidth: number = 1600;
+  canvasSheetHeight: number = 900;
+
+  // Save & Load Slots (Gameplay-style Save Manager)
+  dashboardSaveSlots: DashboardSaveSlot[] = [];
+  showSaveLoadModal: boolean = false;
+  saveLoadModalTab: 'slots' | 'new_save' | 'device' = 'slots';
+  newSlotTitle: string = '';
+  activeSlotId: string | null = null;
+
+  setCanvasSizePreset(preset: string): void {
+    const parts = preset.split('x').map(s => parseInt(s.trim(), 10));
+    if (parts.length === 2 && !isNaN(parts[0]) && !isNaN(parts[1])) {
+      this.canvasSheetWidth = parts[0];
+      this.canvasSheetHeight = parts[1];
+      this.saveDashboardPagesToStorage();
+      this.saveSuccessMessage = `✓ Canvas resized to ${parts[0]} × ${parts[1]}px`;
+      setTimeout(() => this.saveSuccessMessage = null, 3000);
+    }
+  }
+
+  expandCanvasSize(dw: number, dh: number): void {
+    this.canvasSheetWidth = Math.max(1200, this.canvasSheetWidth + dw);
+    this.canvasSheetHeight = Math.max(700, this.canvasSheetHeight + dh);
+    this.saveDashboardPagesToStorage();
+    this.saveSuccessMessage = `✓ Canvas enlarged to ${this.canvasSheetWidth} × ${this.canvasSheetHeight}px`;
+    setTimeout(() => this.saveSuccessMessage = null, 3000);
+  }
 
   getWidgetBounds(reportId: string, index: number): { x: number; y: number; width: number; height: number } {
     if (this.widgetCanvasState.has(reportId)) {
@@ -3655,7 +3687,9 @@ export class AppComponent implements OnInit {
         filterPaneBg: this.whiteboardFilterPaneBg,
         filterCardBg: this.whiteboardFilterCardBg,
         snapToGrid: this.whiteboardSnapToGrid,
-        showGrid: this.whiteboardShowGrid
+        showGrid: this.whiteboardShowGrid,
+        width: this.canvasSheetWidth,
+        height: this.canvasSheetHeight
       },
       pages: this.dashboardPages.map(page => ({
         id: page.id,
@@ -3685,66 +3719,263 @@ export class AppComponent implements OnInit {
     };
   }
 
-  async saveDashboardToFile(promptSaveAs: boolean = false): Promise<void> {
+  triggerDeviceDownload(content: string | Blob, fileName: string, mimeType: string = 'application/json'): void {
+    const blob = content instanceof Blob ? content : new Blob([content], { type: `${mimeType};charset=utf-8;` });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {
+      if (a.parentNode) {
+        document.body.removeChild(a);
+      }
+      URL.revokeObjectURL(url);
+    }, 2500);
+  }
+
+  loadSaveSlotsFromStorage(): void {
+    try {
+      const raw = localStorage.getItem('dbms_dashboard_save_slots');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          this.dashboardSaveSlots = parsed;
+        }
+      }
+      if (this.dashboardSaveSlots.length === 0 && this.savedReports.length > 0) {
+        const payload = this.buildDashboardPayload();
+        const initialSlot: DashboardSaveSlot = {
+          id: 'slot_' + Date.now(),
+          title: this.dashboardFileName || 'Initial Dashboard',
+          savedAt: new Date().toISOString(),
+          database: this.selectedDatabase || 'DBMS_Online',
+          pagesCount: this.dashboardPages.length,
+          visualsCount: this.savedReports.length,
+          width: this.canvasSheetWidth,
+          height: this.canvasSheetHeight,
+          data: payload
+        };
+        this.dashboardSaveSlots = [initialSlot];
+        this.activeSlotId = initialSlot.id;
+        this.persistSaveSlots();
+      }
+    } catch (err) {
+      console.warn('Failed to load dashboard save slots', err);
+    }
+  }
+
+  persistSaveSlots(): void {
+    try {
+      localStorage.setItem('dbms_dashboard_save_slots', JSON.stringify(this.dashboardSaveSlots));
+    } catch (err) {
+      console.warn('Failed to persist dashboard save slots', err);
+    }
+  }
+
+  openSaveLoadModal(tab: 'slots' | 'new_save' | 'device' = 'slots'): void {
+    this.closeDashboardFileMenu();
+    this.loadSaveSlotsFromStorage();
+    this.saveLoadModalTab = tab;
+    const now = new Date();
+    this.newSlotTitle = `${this.dashboardFileName || 'Dashboard'} (${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')})`;
+    this.showSaveLoadModal = true;
+  }
+
+  closeSaveLoadModal(): void {
+    this.showSaveLoadModal = false;
+  }
+
+  quickSaveDashboardState(): void {
+    this.saveDashboardPagesToStorage();
+    this.savedReports.forEach(rep => {
+      this.saveReportWidget(rep);
+    });
+
+    const payload = this.buildDashboardPayload();
+    if (this.activeSlotId) {
+      const idx = this.dashboardSaveSlots.findIndex(s => s.id === this.activeSlotId);
+      if (idx !== -1) {
+        this.dashboardSaveSlots[idx] = {
+          ...this.dashboardSaveSlots[idx],
+          savedAt: new Date().toISOString(),
+          pagesCount: this.dashboardPages.length,
+          visualsCount: this.savedReports.length,
+          width: this.canvasSheetWidth,
+          height: this.canvasSheetHeight,
+          data: payload
+        };
+        this.persistSaveSlots();
+      }
+    } else if (this.dashboardSaveSlots.length > 0) {
+      this.dashboardSaveSlots[0].savedAt = new Date().toISOString();
+      this.dashboardSaveSlots[0].data = payload;
+      this.dashboardSaveSlots[0].visualsCount = this.savedReports.length;
+      this.dashboardSaveSlots[0].pagesCount = this.dashboardPages.length;
+      this.dashboardSaveSlots[0].width = this.canvasSheetWidth;
+      this.dashboardSaveSlots[0].height = this.canvasSheetHeight;
+      this.persistSaveSlots();
+    } else {
+      const initialSlot: DashboardSaveSlot = {
+        id: 'slot_' + Date.now(),
+        title: this.dashboardFileName || 'Auto-Saved State',
+        savedAt: new Date().toISOString(),
+        database: this.selectedDatabase || 'DBMS_Online',
+        pagesCount: this.dashboardPages.length,
+        visualsCount: this.savedReports.length,
+        width: this.canvasSheetWidth,
+        height: this.canvasSheetHeight,
+        data: payload
+      };
+      this.dashboardSaveSlots.unshift(initialSlot);
+      this.activeSlotId = initialSlot.id;
+      this.persistSaveSlots();
+    }
+
+    this.dashboardIsModified = false;
+    this.saveSuccessMessage = `✓ Dashboard state & card places saved! (${this.savedReports.length} visuals)`;
+    setTimeout(() => this.saveSuccessMessage = null, 3500);
+  }
+
+  saveCurrentToNewSlot(title?: string): void {
+    const slotTitle = (title || this.newSlotTitle || this.dashboardFileName || 'Dashboard Slot').trim();
+    const payload = this.buildDashboardPayload();
+    const newSlot: DashboardSaveSlot = {
+      id: 'slot_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
+      title: slotTitle,
+      savedAt: new Date().toISOString(),
+      database: this.selectedDatabase || 'DBMS_Online',
+      pagesCount: this.dashboardPages.length,
+      visualsCount: this.savedReports.length,
+      width: this.canvasSheetWidth,
+      height: this.canvasSheetHeight,
+      data: payload
+    };
+    this.dashboardSaveSlots.unshift(newSlot);
+    this.activeSlotId = newSlot.id;
+    this.persistSaveSlots();
+    this.saveDashboardPagesToStorage();
+    this.dashboardIsModified = false;
+    this.saveSuccessMessage = `✓ Saved to new slot "${slotTitle}"`;
+    setTimeout(() => this.saveSuccessMessage = null, 4000);
+    this.saveLoadModalTab = 'slots';
+  }
+
+  overwriteSlot(slotId: string): void {
+    const idx = this.dashboardSaveSlots.findIndex(s => s.id === slotId);
+    if (idx === -1) return;
+    const payload = this.buildDashboardPayload();
+    this.dashboardSaveSlots[idx] = {
+      ...this.dashboardSaveSlots[idx],
+      savedAt: new Date().toISOString(),
+      pagesCount: this.dashboardPages.length,
+      visualsCount: this.savedReports.length,
+      width: this.canvasSheetWidth,
+      height: this.canvasSheetHeight,
+      data: payload
+    };
+    this.activeSlotId = slotId;
+    this.persistSaveSlots();
+    this.saveDashboardPagesToStorage();
+    this.dashboardIsModified = false;
+    this.saveSuccessMessage = `✓ Overwrote save slot "${this.dashboardSaveSlots[idx].title}"`;
+    setTimeout(() => this.saveSuccessMessage = null, 4000);
+  }
+
+  loadSlot(slot: DashboardSaveSlot): void {
+    if (!slot || !slot.data) return;
+    this.loadDashboardData(slot.data, slot.title);
+    this.activeSlotId = slot.id;
+    if (slot.width) this.canvasSheetWidth = slot.width;
+    if (slot.height) this.canvasSheetHeight = slot.height;
+    this.saveDashboardPagesToStorage();
+    this.closeSaveLoadModal();
+    this.saveSuccessMessage = `✓ Loaded save slot "${slot.title}"`;
+    setTimeout(() => this.saveSuccessMessage = null, 4000);
+  }
+
+  deleteSlot(slotId: string, event?: Event): void {
+    if (event) event.stopPropagation();
+    if (!confirm('Are you sure you want to delete this save slot?')) return;
+    this.dashboardSaveSlots = this.dashboardSaveSlots.filter(s => s.id !== slotId);
+    if (this.activeSlotId === slotId) {
+      this.activeSlotId = this.dashboardSaveSlots.length > 0 ? this.dashboardSaveSlots[0].id : null;
+    }
+    this.persistSaveSlots();
+  }
+
+  exportSlotToDevice(slot: DashboardSaveSlot, event?: Event): void {
+    if (event) event.stopPropagation();
+    const jsonStr = JSON.stringify(slot.data, null, 2);
+    const fileName = `${slot.title.replace(/[\\/:*?"<>|]/g, '_')}.dbdash`;
+    this.triggerDeviceDownload(jsonStr, fileName, 'application/json');
+    this.saveSuccessMessage = `✓ Exported "${fileName}" to device`;
+    setTimeout(() => this.saveSuccessMessage = null, 4000);
+  }
+
+  exportActiveDashboardToDevice(): void {
     this.closeDashboardFileMenu();
     this.saveDashboardPagesToStorage();
     const payload = this.buildDashboardPayload();
     const jsonStr = JSON.stringify(payload, null, 2);
-
-    // Try modern Native File System Access API (real desktop app feel)
-    if ('showSaveFilePicker' in window && (!this.dashboardFileHandle || promptSaveAs)) {
-      try {
-        const handle = await (window as any).showSaveFilePicker({
-          suggestedName: `${this.dashboardFileName}.dbdash`,
-          types: [
-            {
-              description: 'DBMSOnline Dashboard (*.dbdash)',
-              accept: { 'application/json': ['.dbdash', '.json'] }
-            }
-          ]
-        });
-        const writable = await handle.createWritable();
-        await writable.write(jsonStr);
-        await writable.close();
-        this.dashboardFileHandle = handle;
-        this.dashboardFileName = handle.name.replace(/\.(dbdash|json)$/i, '');
-        this.dashboardIsModified = false;
-        this.saveSuccessMessage = `✓ Saved to "${handle.name}"`;
-        setTimeout(() => this.saveSuccessMessage = null, 4000);
-        return;
-      } catch (err: any) {
-        if (err.name === 'AbortError') return; // User cancelled dialog
-        // On non-abort error (e.g. security or HTTP origin restriction), continue to download fallback below
-      }
-    } else if (this.dashboardFileHandle && !promptSaveAs) {
-      try {
-        const writable = await this.dashboardFileHandle.createWritable();
-        await writable.write(jsonStr);
-        await writable.close();
-        this.dashboardIsModified = false;
-        this.saveSuccessMessage = `✓ Saved to "${this.dashboardFileHandle.name}"`;
-        setTimeout(() => this.saveSuccessMessage = null, 4000);
-        return;
-      } catch (err) {
-        // Fall back to download below if write permission failed
-      }
-    }
-
-    // Standard download fallback
-    const blob = new Blob([jsonStr], { type: 'application/json;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
     const fileName = `${this.dashboardFileName || 'Dashboard'}.dbdash`;
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = fileName;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-
+    this.triggerDeviceDownload(jsonStr, fileName, 'application/json');
     this.dashboardIsModified = false;
-    this.saveSuccessMessage = `✓ Saved & downloaded "${fileName}"`;
+    this.saveSuccessMessage = `✓ Downloaded "${fileName}" to your device!`;
     setTimeout(() => this.saveSuccessMessage = null, 4000);
+  }
+
+  importDeviceFileToSlot(event: Event): void {
+    const input = event.target as HTMLInputElement;
+    if (!input || !input.files || input.files.length === 0) return;
+    const file = input.files[0];
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      try {
+        const text = e.target?.result as string;
+        const data = JSON.parse(text);
+        const title = file.name.replace(/\.(dbdash|json)$/i, '');
+        const newSlot: DashboardSaveSlot = {
+          id: 'slot_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
+          title: title,
+          savedAt: new Date().toISOString(),
+          database: data.metadata?.database || this.selectedDatabase || 'DBMS_Online',
+          pagesCount: (data.pages && data.pages.length) || 1,
+          visualsCount: data.pages ? data.pages.reduce((acc: number, p: any) => acc + (p.widgets ? p.widgets.length : 0), 0) : 0,
+          width: data.canvasSettings?.width || 1600,
+          height: data.canvasSettings?.height || 900,
+          data: data
+        };
+        this.dashboardSaveSlots.unshift(newSlot);
+        this.persistSaveSlots();
+        this.loadSlot(newSlot);
+      } catch (err) {
+        alert('Invalid dashboard file format.');
+      }
+    };
+    reader.readAsText(file);
+    input.value = '';
+  }
+
+  formatSlotDate(isoString: string): string {
+    if (!isoString) return '';
+    try {
+      const d = new Date(isoString);
+      return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) + ' ' +
+             d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+    } catch {
+      return isoString;
+    }
+  }
+
+  async saveDashboardToFile(promptSaveAs: boolean = false): Promise<void> {
+    if (promptSaveAs) {
+      this.exportActiveDashboardToDevice();
+    } else {
+      this.quickSaveDashboardState();
+    }
   }
 
   async openDashboardFromFile(): Promise<void> {
@@ -3820,6 +4051,8 @@ export class AppComponent implements OnInit {
       this.whiteboardWallpaperColor = data.canvasSettings.wallpaperColor || '#f3f4f6';
       if (data.canvasSettings.snapToGrid !== undefined) this.whiteboardSnapToGrid = data.canvasSettings.snapToGrid;
       if (data.canvasSettings.showGrid !== undefined) this.whiteboardShowGrid = data.canvasSettings.showGrid;
+      if (data.canvasSettings.width) this.canvasSheetWidth = data.canvasSettings.width;
+      if (data.canvasSettings.height) this.canvasSheetHeight = data.canvasSettings.height;
     }
 
     // 3. Restore Widgets & Layouts
@@ -3861,17 +4094,9 @@ export class AppComponent implements OnInit {
     this.closeDashboardFileMenu();
     const payload = this.buildDashboardPayload();
     const jsonStr = JSON.stringify(payload, null, 2);
-    const blob = new Blob([jsonStr], { type: 'application/json;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
     const fileName = `${this.dashboardFileName || 'Dashboard'}.json`;
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = fileName;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-    this.saveSuccessMessage = `✓ Exported raw JSON metadata`;
+    this.triggerDeviceDownload(jsonStr, fileName, 'application/json');
+    this.saveSuccessMessage = `✓ Exported raw JSON metadata "${fileName}"`;
     setTimeout(() => this.saveSuccessMessage = null, 4000);
   }
 
@@ -4201,17 +4426,9 @@ export class AppComponent implements OnInit {
 </body>
 </html>`;
 
-    const blob = new Blob([htmlDoc], { type: 'text/html;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${this.dashboardFileName || 'Dashboard'}_Standalone.html`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-
-    this.saveSuccessMessage = `✓ Exported standalone HTML viewer "${a.download}"`;
+    const fileName = `${this.dashboardFileName || 'Dashboard'}_Standalone.html`;
+    this.triggerDeviceDownload(htmlDoc, fileName, 'text/html');
+    this.saveSuccessMessage = `✓ Exported standalone HTML viewer "${fileName}"`;
     setTimeout(() => this.saveSuccessMessage = null, 4000);
   }
 
@@ -4233,12 +4450,18 @@ export class AppComponent implements OnInit {
       const activePage = this.dashboardPages.find(p => p.id === this.activePageId);
       const pageName = activePage ? activePage.name.replace(/\s+/g, '_') : 'Page';
       const fileName = `${this.dashboardFileName || 'Dashboard'}_${pageName}.png`;
-      const link = document.createElement('a');
-      link.download = fileName;
-      link.href = canvas.toDataURL('image/png');
-      link.click();
-      this.saveSuccessMessage = `✓ Saved PNG snapshot "${fileName}"`;
-      setTimeout(() => this.saveSuccessMessage = null, 4000);
+      canvas.toBlob((blob) => {
+        if (blob) {
+          this.triggerDeviceDownload(blob, fileName, 'image/png');
+        } else {
+          const a = document.createElement('a');
+          a.download = fileName;
+          a.href = canvas.toDataURL('image/png');
+          a.click();
+        }
+        this.saveSuccessMessage = `✓ Saved PNG snapshot "${fileName}"`;
+        setTimeout(() => this.saveSuccessMessage = null, 4000);
+      }, 'image/png');
     }).catch(err => {
       console.error('PNG export failed', err);
       this.saveSuccessMessage = '⚠️ PNG Export failed';
@@ -4385,6 +4608,8 @@ export class AppComponent implements OnInit {
       localStorage.setItem('powerbi_active_page_id', this.activePageId);
       localStorage.setItem('powerbi_dashboard_filename', this.dashboardFileName);
       localStorage.setItem('powerbi_saved_reports', JSON.stringify(this.savedReports));
+      localStorage.setItem('powerbi_canvas_width', this.canvasSheetWidth.toString());
+      localStorage.setItem('powerbi_canvas_height', this.canvasSheetHeight.toString());
 
       const layoutObj: Record<string, any> = {};
       this.widgetCanvasState.forEach((val, key) => layoutObj[key] = val);
@@ -4406,6 +4631,11 @@ export class AppComponent implements OnInit {
       const reportsJson = localStorage.getItem('powerbi_saved_reports');
       const layoutJson = localStorage.getItem('powerbi_canvas_state');
       const dataJson = localStorage.getItem('powerbi_widget_data');
+      const savedWidth = localStorage.getItem('powerbi_canvas_width');
+      const savedHeight = localStorage.getItem('powerbi_canvas_height');
+
+      if (savedWidth) this.canvasSheetWidth = parseInt(savedWidth, 10) || 1600;
+      if (savedHeight) this.canvasSheetHeight = parseInt(savedHeight, 10) || 900;
 
       if (savedName) {
         this.dashboardFileName = savedName;
@@ -4439,15 +4669,7 @@ export class AppComponent implements OnInit {
   }
 
   saveDashboard(): void {
-    this.saveDashboardPagesToStorage();
-    this.savedReports.forEach(rep => {
-      this.saveReportWidget(rep);
-    });
-    this.saveDashboardToFile(false);
-    this.saveSuccessMessage = '✓ Dashboard & Canvas Pages Saved to File & Local Storage!';
-    setTimeout(() => {
-      this.saveSuccessMessage = null;
-    }, 4000);
+    this.quickSaveDashboardState();
   }
 
   addStarterVisualToPage(type: PowerBiWidgetType): void {

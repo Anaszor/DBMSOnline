@@ -838,9 +838,9 @@ app-root {
 
 .powerbi-canvas-sheet {
   position: relative !important;
-  width: 1280px !important;
-  min-height: 720px !important;
-  height: 720px !important;
+  width: 1600px;
+  min-height: 900px;
+  height: 900px;
   background-color: #ffffff !important;
   box-shadow: 0 4px 24px rgba(0, 0, 0, 0.09), 0 1px 3px rgba(0, 0, 0, 0.05) !important;
   border: 1px solid #d0d7de !important;
