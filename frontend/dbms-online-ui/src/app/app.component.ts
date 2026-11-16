@@ -1,6 +1,7 @@
 import { Component, OnInit, HostListener, ChangeDetectorRef } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
+import html2canvas from 'html2canvas';
 import { ApiService } from './services/api.service';
 import {
   ConnectionRequest,
@@ -2335,11 +2336,25 @@ export class AppComponent implements OnInit {
     valueFormat: 'number'
   };
 
+  // Fixed bounded Power BI sheet dimensions (1280 x 720 / 16:9 Standard)
+  canvasSheetWidth: number = 1280;
+  canvasSheetHeight: number = 720;
+
   getWidgetBounds(reportId: string, index: number): { x: number; y: number; width: number; height: number } {
     if (this.widgetCanvasState.has(reportId)) {
-      return this.widgetCanvasState.get(reportId)!;
+      const b = this.widgetCanvasState.get(reportId)!;
+      const cardW = Math.min(this.canvasSheetWidth, Math.max(240, b.width || 380));
+      const cardH = Math.min(this.canvasSheetHeight, Math.max(180, b.height || 300));
+      const clampedX = Math.max(0, Math.min(this.canvasSheetWidth - cardW, b.x || 0));
+      const clampedY = Math.max(0, Math.min(this.canvasSheetHeight - cardH, b.y || 0));
+      if (clampedX !== b.x || clampedY !== b.y || cardW !== b.width || cardH !== b.height) {
+        const clamped = { x: clampedX, y: clampedY, width: cardW, height: cardH };
+        this.widgetCanvasState.set(reportId, clamped);
+        return clamped;
+      }
+      return b;
     }
-    // Default Whiteboard Grid Placement (3 cards per row)
+    // Default Whiteboard Grid Placement (3 cards per row) bounded within sheet
     const cols = 3;
     const cardW = 380;
     const cardH = 300;
@@ -2347,8 +2362,8 @@ export class AppComponent implements OnInit {
     const colIdx = index % cols;
     const rowIdx = Math.floor(index / cols);
 
-    const x = colIdx * (cardW + gap) + 20;
-    const y = rowIdx * (cardH + gap) + 20;
+    const x = Math.min(this.canvasSheetWidth - cardW - gap, colIdx * (cardW + gap) + 20);
+    const y = Math.min(this.canvasSheetHeight - cardH - gap, rowIdx * (cardH + gap) + 20);
 
     const bounds = { x, y, width: cardW, height: cardH };
     this.widgetCanvasState.set(reportId, bounds);
@@ -2387,24 +2402,38 @@ export class AppComponent implements OnInit {
       const dx = event.clientX - this.activeDragWidget.startX;
       const dy = event.clientY - this.activeDragWidget.startY;
       const state = this.widgetCanvasState.get(this.activeDragWidget.id) || { x: 0, y: 0, width: 380, height: 300 };
-      let newX = Math.max(0, this.activeDragWidget.initX + dx);
-      let newY = Math.max(0, this.activeDragWidget.initY + dy);
+      const cardW = state.width || 380;
+      const cardH = state.height || 300;
+      const maxX = Math.max(0, this.canvasSheetWidth - cardW);
+      const maxY = Math.max(0, this.canvasSheetHeight - cardH);
+
+      let newX = Math.min(maxX, Math.max(0, this.activeDragWidget.initX + dx));
+      let newY = Math.min(maxY, Math.max(0, this.activeDragWidget.initY + dy));
       if (this.whiteboardSnapToGrid) {
         newX = Math.round(newX / 10) * 10;
         newY = Math.round(newY / 10) * 10;
+        newX = Math.min(maxX, Math.max(0, newX));
+        newY = Math.min(maxY, Math.max(0, newY));
       }
       this.widgetCanvasState.set(this.activeDragWidget.id, { ...state, x: newX, y: newY });
+      this.dashboardIsModified = true;
     } else if (this.activeResizeWidget) {
       const dx = event.clientX - this.activeResizeWidget.startX;
       const dy = event.clientY - this.activeResizeWidget.startY;
       const state = this.widgetCanvasState.get(this.activeResizeWidget.id) || { x: 0, y: 0, width: 380, height: 300 };
-      let newW = Math.max(240, this.activeResizeWidget.initW + dx);
-      let newH = Math.max(180, this.activeResizeWidget.initH + dy);
+      const maxW = Math.max(240, this.canvasSheetWidth - state.x);
+      const maxH = Math.max(180, this.canvasSheetHeight - state.y);
+
+      let newW = Math.min(maxW, Math.max(240, this.activeResizeWidget.initW + dx));
+      let newH = Math.min(maxH, Math.max(180, this.activeResizeWidget.initH + dy));
       if (this.whiteboardSnapToGrid) {
         newW = Math.round(newW / 10) * 10;
         newH = Math.round(newH / 10) * 10;
+        newW = Math.min(maxW, Math.max(240, newW));
+        newH = Math.min(maxH, Math.max(180, newH));
       }
       this.widgetCanvasState.set(this.activeResizeWidget.id, { ...state, width: newW, height: newH });
+      this.dashboardIsModified = true;
     }
   }
 
@@ -2416,6 +2445,7 @@ export class AppComponent implements OnInit {
         this.widgetCanvasState.forEach((val, key) => layoutObj[key] = val);
         localStorage.setItem('wb_layout_' + this.selectedDatabase, JSON.stringify(layoutObj));
       }
+      this.saveDashboardPagesToStorage();
     }
     this.activeDragWidget = null;
     this.activeResizeWidget = null;
@@ -2454,7 +2484,28 @@ export class AppComponent implements OnInit {
       next: (data) => {
         this.dashboardAnalytics = data;
         this.telemetryMetrics = data.telemetry;
-        this.savedReports = (data.savedReports || []).map(r => this.parseReportMetadata(r));
+
+        const backendReports = (data.savedReports || []).map(r => this.parseReportMetadata(r));
+        if (this.savedReports && this.savedReports.length > 0) {
+          const localMap = new Map<string, Report>(this.savedReports.map(r => [r.id, r]));
+          backendReports.forEach(br => {
+            if (localMap.has(br.id)) {
+              const local = localMap.get(br.id)!;
+              localMap.set(br.id, {
+                ...br,
+                title: local.title || br.title,
+                widgetType: local.widgetType || br.widgetType,
+                pageId: local.pageId || br.pageId || 'page-1',
+                formatting: local.formatting || br.formatting
+              });
+            } else {
+              localMap.set(br.id, br);
+            }
+          });
+          this.savedReports = Array.from(localMap.values());
+        } else {
+          this.savedReports = backendReports;
+        }
 
         // Load saved whiteboard layout positions
         if (this.selectedDatabase) {
@@ -3663,6 +3714,7 @@ export class AppComponent implements OnInit {
         return;
       } catch (err: any) {
         if (err.name === 'AbortError') return; // User cancelled dialog
+        // On non-abort error (e.g. security or HTTP origin restriction), continue to download fallback below
       }
     } else if (this.dashboardFileHandle && !promptSaveAs) {
       try {
@@ -3823,6 +3875,203 @@ export class AppComponent implements OnInit {
     setTimeout(() => this.saveSuccessMessage = null, 4000);
   }
 
+  renderWidgetHtmlForExport(w: Report, bounds: { x: number; y: number; width: number; height: number }): string {
+    const bars = this.getWidgetChartBars(w);
+    let visualContent = '';
+
+    const isColChart = w.widgetType === 'ColumnChart' || w.widgetType === 'ClusteredColumnChart' || w.widgetType === 'StackedColumnChart' || w.widgetType === 'PercentStackedColumnChart';
+    const isPieChart = w.widgetType === 'PieChart';
+    const isDonutChart = w.widgetType === 'DonutChart';
+    const isLineChart = w.widgetType === 'LineChart' || w.widgetType === 'AreaChart' || w.widgetType === 'LineAndStackedColumn' || w.widgetType === 'LineAndClusteredColumn' || w.widgetType === 'StackedAreaChart';
+    const isKpi = w.widgetType === 'KpiVisual' || w.widgetType === 'Card' || w.widgetType === 'MultiRowCard';
+    const isTable = w.widgetType === 'Table' || w.widgetType === 'Matrix' || w.widgetType === 'DataTable';
+
+    if (isColChart) {
+      const barsHtml = bars.map(b => `
+        <div style="display: flex; flex-direction: column; align-items: center; flex: 1; height: 100%; justify-content: flex-end;">
+          <span style="font-size: 0.68rem; font-weight: 700; color: #0078d4; margin-bottom: 2px;">${b.formattedValue}</span>
+          <div style="width: 80%; max-width: 28px; height: ${b.percentage}%; background: ${b.color}; border-radius: 3px 3px 0 0;"></div>
+        </div>
+      `).join('');
+
+      const catHtml = bars.map(b => `
+        <span style="flex: 1; text-align: center; font-size: 0.65rem; color: #475569; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600;" title="${b.category}">${b.category}</span>
+      `).join('');
+
+      visualContent = `
+        <div style="display: flex; flex-direction: column; height: 100%; padding: 4px 6px;">
+          <div style="display: flex; align-items: flex-end; justify-content: space-around; flex: 1; gap: 6px; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px; min-height: 130px;">
+            ${barsHtml}
+          </div>
+          <div style="display: flex; justify-content: space-around; margin-top: 4px;">
+            ${catHtml}
+          </div>
+        </div>
+      `;
+    } else if (isPieChart) {
+      const slices = this.getWidgetPieSlices(w);
+      const paths = slices.map(s => `
+        <path d="${s.path}" fill="${s.color}" stroke="#ffffff" stroke-width="1.5" />
+        <polyline points="${s.leaderX1},${s.leaderY1} ${s.leaderX2},${s.leaderY2} ${s.textX},${s.leaderY2}" fill="none" stroke="#94a3b8" stroke-width="1" />
+        <text x="${s.textX}" y="${s.textY}" text-anchor="${s.textAnchor}" fill="#334155" font-size="8" font-weight="600" dy="3">${s.formattedText}</text>
+      `).join('');
+
+      const legend = slices.map(s => `
+        <div style="display: flex; align-items: center; gap: 5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+          <span style="background: ${s.color}; width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex-shrink: 0;"></span>
+          <span style="font-size: 0.7rem; color: #334155; font-weight: 600; overflow: hidden; text-overflow: ellipsis;" title="${s.label}">${s.label}</span>
+        </div>
+      `).join('');
+
+      visualContent = `
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; height: 100%; padding: 2px;">
+          <div style="position: relative; flex: 1; height: 150px; display: flex; align-items: center; justify-content: center;">
+            <svg viewBox="0 0 200 200" style="width: 100%; height: 140px; overflow: visible;">
+              ${paths}
+            </svg>
+          </div>
+          <div style="display: flex; flex-direction: column; gap: 4px; min-width: 95px; max-width: 130px; font-size: 0.72rem;">
+            <div style="font-weight: 700; color: #64748b; font-size: 0.68rem; margin-bottom: 2px;">Category</div>
+            ${legend}
+          </div>
+        </div>
+      `;
+    } else if (isDonutChart) {
+      const arcs = this.getWidgetDonutArcs(w);
+      const circles = arcs.map(a => `
+        <circle cx="50" cy="50" r="40" fill="none" stroke="${a.color}" stroke-width="15" stroke-dasharray="${a.strokeDasharray}" stroke-dashoffset="${a.strokeDashoffset}" />
+      `).join('');
+
+      const legend = arcs.map(a => `
+        <div style="display: flex; align-items: center; gap: 5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+          <span style="background: ${a.color}; width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex-shrink: 0;"></span>
+          <span style="font-size: 0.7rem; color: #334155; font-weight: 600; overflow: hidden; text-overflow: ellipsis;" title="${a.label}">${a.label}</span>
+        </div>
+      `).join('');
+
+      visualContent = `
+        <div style="display: flex; align-items: center; justify-content: space-around; gap: 8px; width: 100%; height: 100%;">
+          <svg viewBox="0 0 100 100" style="width: 110px; height: 110px; transform: rotate(-90deg); overflow: visible;">
+            ${circles}
+          </svg>
+          <div style="display: flex; flex-direction: column; gap: 4px; min-width: 95px; max-width: 130px; font-size: 0.72rem;">
+            ${legend}
+          </div>
+        </div>
+      `;
+    } else if (isLineChart) {
+      const lineData = this.getWidgetLinePath(w);
+      const pts = lineData.points.map(p => `
+        <circle cx="${p.x}" cy="${p.y}" r="3.5" fill="#0078d4" stroke="#ffffff" stroke-width="2" />
+      `).join('');
+      const ticks = lineData.ticks.map(t => `<span>${t.label}</span>`).join('');
+
+      visualContent = `
+        <div style="display: flex; flex-direction: column; width: 100%; height: 100%; padding: 4px;">
+          <svg viewBox="0 0 300 120" style="width: 100%; height: 120px;">
+            <defs>
+              <linearGradient id="grad_${w.id}" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#0078d4" stop-opacity="0.3"/>
+                <stop offset="100%" stop-color="#0078d4" stop-opacity="0.0"/>
+              </linearGradient>
+            </defs>
+            <path d="${lineData.areaD}" fill="url(#grad_${w.id})" />
+            <path d="${lineData.lineD}" fill="none" stroke="#0078d4" stroke-width="2.5" />
+            ${pts}
+          </svg>
+          <div style="display: flex; justify-content: space-between; font-size: 0.65rem; color: #64748b; margin-top: 4px; padding: 0 8px;">
+            ${ticks}
+          </div>
+        </div>
+      `;
+    } else if (isKpi) {
+      const kpi = this.getWidgetKpiValue(w);
+      visualContent = `
+        <div style="display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; padding: 12px; text-align: center;">
+          <div style="font-size: 2.2rem; font-weight: 800; color: #008272; line-height: 1;">${kpi.value}</div>
+          <div style="font-size: 0.8rem; color: #64748b; font-weight: 600; margin-top: 6px;">${kpi.category}</div>
+          <div style="display: inline-block; margin-top: 8px; padding: 2px 10px; background: #ecfdf5; color: #059669; border-radius: 12px; font-size: 0.72rem; font-weight: 700;">✓ Healthy Target</div>
+        </div>
+      `;
+    } else if (isTable) {
+      const trs = bars.map(b => `
+        <tr>
+          <td style="padding: 5px 8px; border-bottom: 1px solid #f1f5f9; font-size: 0.72rem;">${b.category}</td>
+          <td style="padding: 5px 8px; border-bottom: 1px solid #f1f5f9; font-size: 0.72rem; text-align: right; font-weight: 700; color: #0078d4;">${b.formattedValue}</td>
+        </tr>
+      `).join('');
+
+      visualContent = `
+        <div style="width: 100%; height: 100%; overflow: auto;">
+          <table style="width: 100%; border-collapse: collapse; font-size: 0.72rem;">
+            <thead style="background: #f8fafc; border-bottom: 2px solid #e2e8f0;">
+              <tr>
+                <th style="padding: 5px 8px; text-align: left; font-size: 0.7rem; color: #475569;">${w.categoryColumn || 'Category'}</th>
+                <th style="padding: 5px 8px; text-align: right; font-size: 0.7rem; color: #475569;">${w.aggregation || 'AVG'} of ${w.measureColumn || 'Value'}</th>
+              </tr>
+            </thead>
+            <tbody>${trs}</tbody>
+          </table>
+        </div>
+      `;
+    } else {
+      // Default: BarChart / ClusteredBarChart
+      const barsHtml = bars.map(b => `
+        <div style="display: flex; align-items: center; gap: 8px; font-size: 0.72rem; margin-bottom: 6px;">
+          <div style="width: 85px; min-width: 85px; color: #334155; font-weight: 600; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${b.category}">${b.category}</div>
+          <div style="flex: 1; background: #f1f5f9; border-radius: 3px; height: 16px; overflow: hidden;">
+            <div style="width: ${b.percentage}%; background: ${b.color}; height: 100%; border-radius: 2px;"></div>
+          </div>
+          <div style="width: 45px; color: #0078d4; font-weight: 700; font-size: 0.72rem; text-align: left;">${b.formattedValue}</div>
+        </div>
+      `).join('');
+
+      visualContent = `
+        <div style="display: flex; flex-direction: column; justify-content: center; height: 100%; padding: 4px 6px;">
+          ${barsHtml}
+        </div>
+      `;
+    }
+
+    const queryFooter = w.queryText || (w.tableName ? `SELECT ${w.categoryColumn || 'Category'} AS Category, ${w.aggregation || 'AVG'}(${w.measureColumn || 'Value'}) AS Value FROM ${w.tableName}...` : 'SELECT ... FROM database');
+
+    return `
+      <div class="visual-card"
+           style="position: absolute; left: ${bounds.x}px; top: ${bounds.y}px; width: ${bounds.width}px; height: ${bounds.height}px; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 4px; padding: 10px; box-shadow: 0 2px 8px rgba(0,0,0,0.05); display: flex; flex-direction: column; justify-content: space-between; overflow: hidden; box-sizing: border-box;">
+        <!-- Card Header Matching Image 3 -->
+        <div style="display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid #f1f5f9; padding-bottom: 4px; margin-bottom: 4px;">
+          <div style="display: flex; align-items: center; gap: 6px; overflow: hidden;">
+            <span style="color: #94a3b8; font-size: 0.75rem; user-select: none;">⠿</span>
+            <span style="color: #f59e0b; font-size: 0.75rem;">⚡</span>
+            <h3 style="margin: 0; font-size: 0.8rem; font-weight: 700; color: #1e293b; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${w.title}">${w.title}</h3>
+          </div>
+          <div style="display: flex; align-items: center; gap: 5px; font-size: 0.68rem; color: #64748b;">
+            <span title="Edit" style="cursor: pointer;">✏️</span>
+            <span title="Sort Asc" style="cursor: pointer;">↑</span>
+            <span title="Sort Desc" style="cursor: pointer;">↓</span>
+            <span title="Multi-Sort" style="cursor: pointer;">↑↓</span>
+            <span title="Filter" style="cursor: pointer;">🔍</span>
+            <span title="Focus Mode" style="cursor: pointer;">⤢</span>
+            <span title="Q&A" style="font-weight: 600; color: #0078d4; cursor: pointer;">💬 Q&A</span>
+            <span title="Copy" style="cursor: pointer;">📋</span>
+            <span title="Delete" style="cursor: pointer;">🗑️</span>
+          </div>
+        </div>
+
+        <!-- Card Body -->
+        <div style="flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column;">
+          ${visualContent}
+        </div>
+
+        <!-- Card Footer Matching Image 3 -->
+        <div style="display: flex; justify-content: space-between; align-items: center; font-size: 0.65rem; color: #94a3b8; border-top: 1px solid #f1f5f9; padding-top: 3px; margin-top: auto;">
+          <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 85%; font-family: Consolas, monospace;" title="${queryFooter}">${queryFooter}</span>
+          <span style="color: #107c41; font-weight: 900; font-size: 0.85rem; user-select: none;">◢</span>
+        </div>
+      </div>
+    `;
+  }
+
   exportDashboardToHtml(): void {
     this.closeDashboardFileMenu();
     const payload = this.buildDashboardPayload();
@@ -3836,81 +4085,17 @@ export class AppComponent implements OnInit {
     `).join('\n');
 
     const pagesHtml = pages.map((p: any, idx: number) => {
-      const widgetsHtml = (p.widgets || []).map((w: any) => {
-        const queryRes = payload.cachedData?.[w.id];
-        let visualContent = '';
-
-        if (w.widgetType === 'KpiVisual') {
-          const totalVal = (queryRes?.rows || []).reduce((acc: number, r: any) => acc + (Number(r[w.measureColumn || 'Value'] || 0) || 0), 0);
-          visualContent = `
-            <div style="text-align: center; padding: 25px 10px;">
-              <div style="font-size: 2.2rem; font-weight: 800; color: #008272;">${totalVal.toLocaleString()}</div>
-              <div style="font-size: 0.85rem; color: #64748b; margin-top: 4px;">${w.measureColumn || 'Metric'} (Total Sum)</div>
-              <div style="display: inline-block; margin-top: 8px; padding: 2px 8px; background: #ecfdf5; color: #059669; border-radius: 12px; font-size: 0.75rem; font-weight: 600;">✓ Healthy Target</div>
-            </div>
-          `;
-        } else if (queryRes && queryRes.rows && queryRes.rows.length > 0) {
-          const rows = queryRes.rows.slice(0, 10);
-          const maxVal = Math.max(...rows.map((r: any) => Number(r[w.measureColumn || 'Value'] || r['Value'] || 1)), 1);
-
-          if (w.widgetType === 'Table') {
-            const ths = (queryRes.columns || []).map((c: any) => `<th style="padding: 6px 10px; border-bottom: 2px solid #e2e8f0; font-size: 0.75rem; text-align: left; background: #f8fafc;">${c.columnName || c}</th>`).join('');
-            const trs = rows.map((r: any) => {
-              const tds = (queryRes.columns || []).map((c: any) => `<td style="padding: 6px 10px; border-bottom: 1px solid #f1f5f9; font-size: 0.75rem;">${r[c.columnName || c] ?? ''}</td>`).join('');
-              return `<tr>${tds}</tr>`;
-            }).join('');
-            visualContent = `
-              <div style="max-height: 220px; overflow-y: auto;">
-                <table style="width: 100%; border-collapse: collapse;">
-                  <thead><tr>${ths}</tr></thead>
-                  <tbody>${trs}</tbody>
-                </table>
-              </div>
-            `;
-          } else {
-            const bars = rows.map((r: any, rIdx: number) => {
-              const cat = r[w.categoryColumn || 'Category'] || `Item ${rIdx + 1}`;
-              const val = Number(r[w.measureColumn || 'Value'] || 0);
-              const pct = Math.max(5, Math.min(100, Math.round((val / maxVal) * 100)));
-              const colors = ['#008272', '#0284c7', '#6366f1', '#8b5cf6', '#ec4899', '#f59e0b', '#10b981'];
-              const color = colors[rIdx % colors.length];
-              return `
-                <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 8px;">
-                  <span style="width: 90px; font-size: 0.72rem; color: #475569; text-overflow: ellipsis; overflow: hidden; white-space: nowrap;" title="${cat}">${cat}</span>
-                  <div style="flex: 1; background: #f1f5f9; height: 16px; border-radius: 3px; overflow: hidden;">
-                    <div style="width: ${pct}%; background: ${color}; height: 100%; border-radius: 3px;"></div>
-                  </div>
-                  <span style="font-size: 0.72rem; font-weight: 700; color: #1e293b; width: 60px; text-align: right;">${val.toLocaleString()}</span>
-                </div>
-              `;
-            }).join('');
-            visualContent = `<div style="padding: 10px 0;">${bars}</div>`;
-          }
-        } else {
-          visualContent = `
-            <div style="text-align: center; padding: 40px 10px; color: #94a3b8; font-size: 0.8rem;">
-              <span>📊 ${w.widgetType} Ready</span>
-              <div style="font-size: 0.7rem; margin-top: 4px;">Connect database in DBMSOnline to refresh live records</div>
-            </div>
-          `;
-        }
-
-        return `
-          <div class="visual-card" style="background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px; box-shadow: 0 2px 4px rgba(0,0,0,0.04); display: flex; flex-direction: column;">
-            <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #f1f5f9; padding-bottom: 8px; margin-bottom: 8px;">
-              <h3 style="margin: 0; font-size: 0.85rem; font-weight: 700; color: #1e293b;">${w.title}</h3>
-              <span style="font-size: 0.7rem; background: #f1f5f9; color: #64748b; padding: 2px 6px; border-radius: 4px;">${w.widgetType}</span>
-            </div>
-            <div style="flex: 1;">
-              ${visualContent}
-            </div>
-          </div>
-        `;
+      const widgets = p.widgets || [];
+      const widgetsHtml = widgets.map((w: any) => {
+        const bounds = w.layout || { x: 40, y: 40, width: 380, height: 300 };
+        return this.renderWidgetHtmlForExport(w, bounds);
       }).join('\n');
 
       return `
-        <div id="${p.id}" class="page-view" style="display: ${idx === 0 ? 'grid' : 'none'}; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 16px; padding: 16px;">
-          ${widgetsHtml || '<div style="grid-column: 1/-1; text-align: center; color: #94a3b8; padding: 60px;">No visuals on this page</div>'}
+        <div id="${p.id}" class="page-container" style="display: ${idx === 0 ? 'block' : 'none'};">
+          <div class="canvas-sheet" style="position: relative; width: ${this.canvasSheetWidth}px; height: ${this.canvasSheetHeight}px; min-height: ${this.canvasSheetHeight}px; background: #ffffff; border: 1px solid #d0d7de; border-radius: 4px; box-shadow: 0 4px 20px rgba(0,0,0,0.08); margin: 20px auto; overflow: hidden;">
+            ${widgetsHtml || '<div style="display: flex; align-items: center; justify-content: center; height: 100%; color: #94a3b8; font-size: 0.95rem;">No visual widgets on this canvas sheet</div>'}
+          </div>
         </div>
       `;
     }).join('\n');
@@ -3920,10 +4105,10 @@ export class AppComponent implements OnInit {
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>${title} - DBMSOnline Studio Export</title>
+  <title>${title} - DBMSOnline BI Studio Export</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, sans-serif; }
-    body { background: #f3f4f6; color: #1e293b; min-height: 100vh; display: flex; flex-direction: column; }
+    body { background: #eaedf2; color: #1e293b; min-height: 100vh; display: flex; flex-direction: column; }
     .header { background: #ffffff; border-bottom: 1px solid #e2e8f0; padding: 12px 24px; display: flex; align-items: center; justify-content: space-between; }
     .header-title { display: flex; align-items: center; gap: 10px; }
     .badge-pbi { background: #fef08a; color: #854d0e; font-weight: 700; font-size: 0.75rem; padding: 2px 8px; border-radius: 4px; }
@@ -3931,13 +4116,38 @@ export class AppComponent implements OnInit {
     .tab-btn { background: none; border: none; padding: 10px 16px; font-size: 0.85rem; font-weight: 600; color: #64748b; cursor: pointer; border-bottom: 3px solid transparent; transition: all 0.2s; white-space: nowrap; }
     .tab-btn:hover { color: #008272; }
     .tab-btn.active { color: #008272; border-bottom: 3px solid #008272; font-weight: 700; }
-    .content-area { flex: 1; max-width: 1600px; margin: 0 auto; width: 100%; }
+    .content-area { flex: 1; padding: 10px; overflow: auto; }
     .btn-action { background: #008272; color: #ffffff; border: none; padding: 6px 14px; border-radius: 4px; font-size: 0.8rem; font-weight: 600; cursor: pointer; }
     .btn-action:hover { background: #006b5d; }
+    .btn-toggle { background: #f1f5f9; color: #334155; border: 1px solid #cbd5e1; padding: 6px 12px; border-radius: 4px; font-size: 0.8rem; font-weight: 600; cursor: pointer; }
+    .btn-toggle.active { background: #008272; color: #ffffff; border-color: #008272; }
+
+    /* Responsive Grid Mode override */
+    body.mode-grid .canvas-sheet {
+      position: static !important;
+      width: 100% !important;
+      max-width: 1500px !important;
+      height: auto !important;
+      min-height: 0 !important;
+      box-shadow: none !important;
+      border: none !important;
+      background: transparent !important;
+      display: grid !important;
+      grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)) !important;
+      gap: 20px !important;
+      padding: 16px !important;
+    }
+    body.mode-grid .visual-card {
+      position: static !important;
+      width: 100% !important;
+      height: 320px !important;
+    }
+
     @media print {
-      .header button, .tabs-bar { display: none !important; }
-      .page-view { display: grid !important; page-break-after: always; }
-      body { background: #ffffff; }
+      .header, .tabs-bar, footer { display: none !important; }
+      body { background: #ffffff !important; }
+      .page-container { display: block !important; page-break-after: always; }
+      .canvas-sheet { box-shadow: none !important; border: 1px solid #ccc !important; margin: 0 !important; }
     }
   </style>
 </head>
@@ -3946,9 +4156,11 @@ export class AppComponent implements OnInit {
     <div class="header-title">
       <span class="badge-pbi">Power BI</span>
       <h1 style="font-size: 1.1rem; font-weight: 700;">${title}</h1>
-      <span style="font-size: 0.75rem; color: #94a3b8;">Exported from DBMSOnline Studio • ${new Date().toLocaleDateString()}</span>
+      <span style="font-size: 0.75rem; color: #94a3b8;">DBMSOnline Studio Export • ${new Date().toLocaleDateString()}</span>
     </div>
-    <div style="display: flex; gap: 8px;">
+    <div style="display: flex; gap: 8px; align-items: center;">
+      <button id="btnCanvasView" class="btn-toggle active" onclick="setViewMode('canvas')">📐 Canvas View</button>
+      <button id="btnGridView" class="btn-toggle" onclick="setViewMode('grid')">📱 Grid View</button>
       <button class="btn-action" onclick="window.print()">🖨️ Print / Save PDF</button>
     </div>
   </div>
@@ -3961,17 +4173,29 @@ export class AppComponent implements OnInit {
     ${pagesHtml}
   </div>
 
-  <footer style="text-align: center; padding: 16px; font-size: 0.75rem; color: #94a3b8; border-top: 1px solid #e2e8f0; background: #ffffff; margin-top: auto;">
+  <footer style="text-align: center; padding: 14px; font-size: 0.75rem; color: #94a3b8; border-top: 1px solid #e2e8f0; background: #ffffff; margin-top: auto;">
     ⚡ Generated by DBMSOnline Studio • 100% Online Visual Analytics Engine
   </footer>
 
   <script>
     function showPage(pageId, btn) {
-      document.querySelectorAll('.page-view').forEach(p => p.style.display = 'none');
+      document.querySelectorAll('.page-container').forEach(p => p.style.display = 'none');
       const target = document.getElementById(pageId);
-      if (target) target.style.display = 'grid';
+      if (target) target.style.display = 'block';
       document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
       if (btn) btn.classList.add('active');
+    }
+
+    function setViewMode(mode) {
+      if (mode === 'grid') {
+        document.body.classList.add('mode-grid');
+        document.getElementById('btnGridView').classList.add('active');
+        document.getElementById('btnCanvasView').classList.remove('active');
+      } else {
+        document.body.classList.remove('mode-grid');
+        document.getElementById('btnCanvasView').classList.add('active');
+        document.getElementById('btnGridView').classList.remove('active');
+      }
     }
   </script>
 </body>
@@ -3991,9 +4215,90 @@ export class AppComponent implements OnInit {
     setTimeout(() => this.saveSuccessMessage = null, 4000);
   }
 
+  exportActivePageToPng(): void {
+    this.closeDashboardFileMenu();
+    const sheetEl = document.querySelector('.powerbi-canvas-sheet') as HTMLElement;
+    if (!sheetEl) {
+      alert('Canvas sheet element not found');
+      return;
+    }
+
+    this.saveSuccessMessage = 'Generating high-res PNG snapshot...';
+    html2canvas(sheetEl, {
+      scale: 2,
+      useCORS: true,
+      backgroundColor: this.whiteboardBgColor || '#ffffff',
+      logging: false
+    }).then(canvas => {
+      const activePage = this.dashboardPages.find(p => p.id === this.activePageId);
+      const pageName = activePage ? activePage.name.replace(/\s+/g, '_') : 'Page';
+      const fileName = `${this.dashboardFileName || 'Dashboard'}_${pageName}.png`;
+      const link = document.createElement('a');
+      link.download = fileName;
+      link.href = canvas.toDataURL('image/png');
+      link.click();
+      this.saveSuccessMessage = `✓ Saved PNG snapshot "${fileName}"`;
+      setTimeout(() => this.saveSuccessMessage = null, 4000);
+    }).catch(err => {
+      console.error('PNG export failed', err);
+      this.saveSuccessMessage = '⚠️ PNG Export failed';
+      setTimeout(() => this.saveSuccessMessage = null, 4000);
+    });
+  }
+
   printDashboard(): void {
     this.closeDashboardFileMenu();
-    window.print();
+    const sheetEl = document.querySelector('.powerbi-canvas-sheet') as HTMLElement;
+    if (!sheetEl) {
+      window.print();
+      return;
+    }
+
+    const printWin = window.open('', '_blank', 'width=1340,height=800');
+    if (!printWin) {
+      window.print();
+      return;
+    }
+
+    const activePage = this.dashboardPages.find(p => p.id === this.activePageId);
+    const title = `${this.dashboardFileName || 'Dashboard'} - ${activePage?.name || 'Page'}`;
+
+    printWin.document.write(`
+      <!DOCTYPE html>
+      <html>
+        <head>
+          <title>${title}</title>
+          <style>
+            @page { size: landscape; margin: 10mm; }
+            * { box-sizing: border-box; font-family: 'Segoe UI', -apple-system, sans-serif; }
+            body { margin: 0; padding: 20px; background: #ffffff; display: flex; justify-content: center; }
+            .powerbi-canvas-sheet {
+              position: relative !important;
+              width: ${this.canvasSheetWidth}px !important;
+              height: ${this.canvasSheetHeight}px !important;
+              min-height: ${this.canvasSheetHeight}px !important;
+              box-shadow: none !important;
+              border: 1px solid #e2e8f0 !important;
+              overflow: hidden !important;
+              background: #ffffff !important;
+            }
+          </style>
+        </head>
+        <body>
+          ${sheetEl.outerHTML}
+          <script>
+            window.onload = function() {
+              window.focus();
+              setTimeout(() => {
+                window.print();
+                window.close();
+              }, 400);
+            };
+          <\/script>
+        </body>
+      </html>
+    `);
+    printWin.document.close();
   }
 
   addNewPage(): void {
@@ -4079,7 +4384,18 @@ export class AppComponent implements OnInit {
       localStorage.setItem('powerbi_dashboard_pages', JSON.stringify(this.dashboardPages));
       localStorage.setItem('powerbi_active_page_id', this.activePageId);
       localStorage.setItem('powerbi_dashboard_filename', this.dashboardFileName);
-    } catch {}
+      localStorage.setItem('powerbi_saved_reports', JSON.stringify(this.savedReports));
+
+      const layoutObj: Record<string, any> = {};
+      this.widgetCanvasState.forEach((val, key) => layoutObj[key] = val);
+      localStorage.setItem('powerbi_canvas_state', JSON.stringify(layoutObj));
+
+      const dataObj: Record<string, any> = {};
+      this.widgetDataMap.forEach((val, key) => dataObj[key] = val);
+      localStorage.setItem('powerbi_widget_data', JSON.stringify(dataObj));
+    } catch (e) {
+      console.warn('Failed to save dashboard to localStorage', e);
+    }
   }
 
   loadDashboardPagesFromStorage(): void {
@@ -4087,16 +4403,39 @@ export class AppComponent implements OnInit {
       const pagesJson = localStorage.getItem('powerbi_dashboard_pages');
       const activeId = localStorage.getItem('powerbi_active_page_id');
       const savedName = localStorage.getItem('powerbi_dashboard_filename');
+      const reportsJson = localStorage.getItem('powerbi_saved_reports');
+      const layoutJson = localStorage.getItem('powerbi_canvas_state');
+      const dataJson = localStorage.getItem('powerbi_widget_data');
+
       if (savedName) {
         this.dashboardFileName = savedName;
       }
       if (pagesJson) {
-        this.dashboardPages = JSON.parse(pagesJson);
+        const pages = JSON.parse(pagesJson);
+        if (Array.isArray(pages) && pages.length > 0) {
+          this.dashboardPages = pages;
+        }
       }
       if (activeId && this.dashboardPages.some(p => p.id === activeId)) {
         this.activePageId = activeId;
       }
-    } catch {}
+      if (reportsJson) {
+        const parsedReports: Report[] = JSON.parse(reportsJson);
+        if (Array.isArray(parsedReports) && parsedReports.length > 0) {
+          this.savedReports = parsedReports.map(r => this.parseReportMetadata(r));
+        }
+      }
+      if (layoutJson) {
+        const layoutObj = JSON.parse(layoutJson);
+        Object.keys(layoutObj).forEach(k => this.widgetCanvasState.set(k, layoutObj[k]));
+      }
+      if (dataJson) {
+        const dataObj = JSON.parse(dataJson);
+        Object.keys(dataObj).forEach(k => this.widgetDataMap.set(k, dataObj[k]));
+      }
+    } catch (e) {
+      console.warn('Failed to load dashboard from localStorage', e);
+    }
   }
 
   saveDashboard(): void {
@@ -4104,10 +4443,90 @@ export class AppComponent implements OnInit {
     this.savedReports.forEach(rep => {
       this.saveReportWidget(rep);
     });
-    this.saveSuccessMessage = '✓ Dashboard & Canvas Pages Saved Successfully!';
+    this.saveDashboardToFile(false);
+    this.saveSuccessMessage = '✓ Dashboard & Canvas Pages Saved to File & Local Storage!';
     setTimeout(() => {
       this.saveSuccessMessage = null;
     }, 4000);
+  }
+
+  addStarterVisualToPage(type: PowerBiWidgetType): void {
+    const targetPageId = this.activePageId || 'page-1';
+    const table = this.exportTableList.length > 0 ? this.exportTableList[0].tableName : (this.tablesOnly.length > 0 ? this.tablesOnly[0].tableName : 'Employees');
+
+    const cols = this.allDatabaseColumns.get(table) || [];
+    const textCol = cols.find(c => c.dataType.toUpperCase().includes('VARCHAR') || c.dataType.toUpperCase().includes('TEXT') || c.dataType.toUpperCase().includes('CHAR'))?.columnName || 'Department';
+    const numCol = cols.find(c => c.dataType.toUpperCase().includes('INT') || c.dataType.toUpperCase().includes('DECIMAL') || c.dataType.toUpperCase().includes('FLOAT'))?.columnName || 'Salary';
+
+    const defaultTitles: Record<string, string> = {
+      'ClusteredColumnChart': `${numCol} by ${textCol}`,
+      'ColumnChart': `${numCol} by ${textCol}`,
+      'BarChart': `${textCol} Headcount`,
+      'StackedBarChart': `${textCol} Headcount`,
+      'PieChart': `${textCol} Distribution`,
+      'DonutChart': `${textCol} Breakdown`,
+      'KpiVisual': `Total ${numCol}`,
+      'Table': `${table} Records`
+    };
+
+    const isSqlServer = Number(this.selectedConnection?.databaseType) === DatabaseType.SqlServer;
+    const q = isSqlServer ? (s: string) => `[${s}]` : (s: string) => `"${s}"`;
+
+    let query = '';
+    if (type === 'KpiVisual') {
+      query = `SELECT 'Total' AS Category, SUM(${q(numCol)}) AS Value FROM ${q(table)};`;
+    } else if (type === 'BarChart' || type === 'StackedBarChart') {
+      query = `SELECT ${q(textCol)} AS Category, COUNT(*) AS Value FROM ${q(table)} GROUP BY ${q(textCol)} ORDER BY Value DESC LIMIT 10;`;
+    } else {
+      query = `SELECT ${q(textCol)} AS Category, AVG(${q(numCol)}) AS Value FROM ${q(table)} WHERE ${q(numCol)} IS NOT NULL GROUP BY ${q(textCol)} ORDER BY Value DESC LIMIT 10;`;
+    }
+
+    const title = defaultTitles[type] || `${type} Visual`;
+
+    const newReport: Report = {
+      id: `rep-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      title,
+      description: '',
+      tableName: table,
+      aggregation: type === 'BarChart' || type === 'StackedBarChart' ? 'COUNT' : type === 'KpiVisual' ? 'SUM' : 'AVG',
+      filterNulls: true,
+      topN: 10,
+      sortDirection: 'DESC',
+      valueFormat: 'number',
+      queryText: query,
+      widgetType: type,
+      categoryColumn: textCol,
+      measureColumn: numCol,
+      pageId: targetPageId,
+      createdAt: new Date().toISOString()
+    };
+
+    // Calculate grid placement on this page
+    const pageReports = this.savedReports.filter(r => (r.pageId || 'page-1') === targetPageId);
+    const slotIdx = pageReports.length;
+    const cardW = type === 'KpiVisual' ? 300 : 380;
+    const cardH = type === 'KpiVisual' ? 220 : 300;
+    const colsCount = 3;
+    const col = slotIdx % colsCount;
+    const row = Math.floor(slotIdx / colsCount);
+    const x = Math.min(this.canvasSheetWidth - cardW - 20, 20 + col * (cardW + 20));
+    const y = Math.min(this.canvasSheetHeight - cardH - 20, 20 + row * (cardH + 20));
+
+    this.widgetCanvasState.set(newReport.id, { x, y, width: cardW, height: cardH });
+    this.savedReports.push(newReport);
+    this.saveDashboardPagesToStorage();
+    this.refreshWidgetData(newReport);
+
+    // Save report to backend
+    this.saveReportWidget(newReport);
+
+    this.saveSuccessMessage = `✓ Added "${title}" to ${this.getActivePageName()}`;
+    setTimeout(() => this.saveSuccessMessage = null, 3000);
+  }
+
+  getActivePageName(): string {
+    const page = this.dashboardPages.find(p => p.id === this.activePageId);
+    return page ? page.name : 'Canvas Page';
   }
 
   resetDefaultDashboardVisuals(): void {

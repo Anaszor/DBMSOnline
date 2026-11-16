@@ -821,3 +821,43 @@ app-root {
   background-color: #f1f5f9 !important;
   color: #008272 !important;
 }
+
+/* Power BI Bounded Canvas Sheet & Workspace */
+.powerbi-canvas-workspace {
+  flex: 1 1 0 !important;
+  min-width: 0 !important;
+  width: 0 !important;
+  background-color: #eaedf2 !important;
+  position: relative !important;
+  overflow: auto !important;
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: center !important;
+  padding: 24px 24px 64px 24px !important;
+}
+
+.powerbi-canvas-sheet {
+  position: relative !important;
+  width: 1280px !important;
+  min-height: 720px !important;
+  height: 720px !important;
+  background-color: #ffffff !important;
+  box-shadow: 0 4px 24px rgba(0, 0, 0, 0.09), 0 1px 3px rgba(0, 0, 0, 0.05) !important;
+  border: 1px solid #d0d7de !important;
+  border-radius: 4px !important;
+  overflow: hidden !important;
+  flex-shrink: 0 !important;
+  margin: 0 auto !important;
+  transition: width 0.2s ease, height 0.2s ease !important;
+}
+
+.powerbi-canvas-sheet::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.powerbi-canvas-sheet::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 3px;
+}
+

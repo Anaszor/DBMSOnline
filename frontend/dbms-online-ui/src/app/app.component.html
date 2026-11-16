@@ -764,6 +764,11 @@
                     </div>
                     <div style="height: 1px; background: #e2e8f0; margin: 4px 0;"></div>
                     <div style="padding: 6px 14px; cursor: pointer; display: flex; justify-content: space-between; align-items: center; color: #1e293b;"
+                         (click)="exportActivePageToPng()" class="dropdown-item-hover">
+                      <span>🖼️ Export Active Page to PNG</span>
+                      <span style="font-size: 0.65rem; background: #ecfdf5; color: #059669; padding: 1px 4px; border-radius: 3px;">High-Res</span>
+                    </div>
+                    <div style="padding: 6px 14px; cursor: pointer; display: flex; justify-content: space-between; align-items: center; color: #1e293b;"
                          (click)="printDashboard()" class="dropdown-item-hover">
                       <span>🖨️ Print / Save as PDF...</span>
                       <span style="font-size: 0.7rem; color: #94a3b8;">Ctrl+P</span>
@@ -843,15 +848,23 @@
               }
             </div>
           </div>
-          <div style="display: flex; flex-direction: row !important; direction: ltr !important; flex: 1; overflow: hidden; position: relative;">
+          <div style="display: flex; flex-direction: row !important; direction: ltr !important; flex: 1; min-height: 0; overflow: hidden; position: relative;">
 
-            <!-- LEFT CANVAS AREA (PAGE 1) -->
-            <div style="flex: 1; order: 1; background: #f3f4f6; position: relative; overflow: auto; padding: 16px;"
-                 [style.background-image]="whiteboardShowGrid ? 'radial-gradient(#cbd5e1 1.5px, transparent 1.5px)' : 'none'"
-                 style="background-size: 20px 20px;"
-                 (click)="deselectCanvasWidget($event)"
-                 (dragover)="$event.preventDefault()"
-                 (drop)="onCanvasFieldDrop($event)">
+            <!-- LEFT CANVAS WORKSPACE & BOUNDED SHEET (DRAWS CARDS WITHIN 1280x720 BOUNDS) -->
+            <div class="powerbi-canvas-workspace"
+                 (click)="deselectCanvasWidget($event)">
+
+              <!-- BOUNDED POWER BI DASHBOARD CANVAS SHEET (1280 x 720 / 16:9 Standard) -->
+              <div #canvasSheet
+                   class="powerbi-canvas-sheet"
+                   [style.width.px]="canvasSheetWidth"
+                   [style.height.px]="canvasSheetHeight"
+                   [style.min-height.px]="canvasSheetHeight"
+                   [style.background-color]="whiteboardBgColor || '#ffffff'"
+                   [style.background-image]="whiteboardShowGrid ? 'radial-gradient(#cbd5e1 1.5px, transparent 1.5px)' : 'none'"
+                   style="background-size: 20px 20px;"
+                   (dragover)="$event.preventDefault()"
+                   (drop)="onCanvasFieldDrop($event)">
 
               @for (rep of getWidgetReportsForActivePage(); track rep.id; let idx = $index) {
                 @let bounds = getWidgetBounds(rep.id, idx);
@@ -1522,13 +1535,36 @@
                   </div>
                 </div>
               } @empty {
-                <div style="color: #605e5c; font-size: 0.9rem; text-align: center; padding: 4rem 2rem; background: #ffffff; border-radius: 6px; border: 2px dashed #e1dfdd; margin-top: 2rem;">
-                  No visual widgets on canvas. Click <strong style="color: #008272; cursor: pointer;" (click)="openReportBuilder()">"+ New Visual"</strong> or select a field from the <strong>Data</strong> panel!
+                <!-- POWER BI EMPTY PAGE STARTER TEMPLATES -->
+                <div style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 40px; text-align: center; color: #64748b;">
+                  <div style="font-size: 2.4rem; margin-bottom: 8px;">📊</div>
+                  <h3 style="font-size: 1.15rem; font-weight: 700; color: #1e293b; margin-bottom: 6px;">{{ getActivePageName() }} is Ready</h3>
+                  <p style="font-size: 0.82rem; color: #64748b; max-width: 480px; margin-bottom: 20px;">
+                    Canvas sheet is bounded (1280 × 720). Drag fields from the <strong>Data</strong> panel on the right or click below to add a quick visual:
+                  </p>
+                  <div style="display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; max-width: 620px;">
+                    <button class="btn btn-sm" (click)="addStarterVisualToPage('ClusteredColumnChart')" style="background: #ffffff; border: 1.5px solid #0078d4; color: #0078d4; font-weight: 600; padding: 6px 12px; border-radius: 4px;">
+                      📊 + Column Chart
+                    </button>
+                    <button class="btn btn-sm" (click)="addStarterVisualToPage('BarChart')" style="background: #ffffff; border: 1.5px solid #107c41; color: #107c41; font-weight: 600; padding: 6px 12px; border-radius: 4px;">
+                      📉 + Bar Chart
+                    </button>
+                    <button class="btn btn-sm" (click)="addStarterVisualToPage('PieChart')" style="background: #ffffff; border: 1.5px solid #d83b01; color: #d83b01; font-weight: 600; padding: 6px 12px; border-radius: 4px;">
+                      🥧 + Pie Chart
+                    </button>
+                    <button class="btn btn-sm" (click)="addStarterVisualToPage('KpiVisual')" style="background: #ffffff; border: 1.5px solid #ffb900; color: #854d0e; font-weight: 600; padding: 6px 12px; border-radius: 4px;">
+                      ⚡ + KPI Card
+                    </button>
+                    <button class="btn btn-sm" (click)="addStarterVisualToPage('Table')" style="background: #ffffff; border: 1.5px solid #6b21a8; color: #6b21a8; font-weight: 600; padding: 6px 12px; border-radius: 4px;">
+                      ▦ + Data Table
+                    </button>
+                  </div>
                 </div>
               }
+              </div> <!-- CLOSE .powerbi-canvas-sheet -->
 
               <!-- POWER BI BOTTOM PAGE TAB BAR (MATCHING DRAW.IO / POWER BI WITH IN-PLACE RENAME & FILE ACTIONS) -->
-              <div style="position: absolute; bottom: 0; left: 0; right: 0; background: #f3f2f1; border-top: 1px solid #e1dfdd; padding: 3px 10px; display: flex; align-items: center; justify-content: space-between; font-size: 0.76rem; font-family: 'Segoe UI', sans-serif; z-index: 20;">
+              <div style="position: absolute; bottom: 0; left: 0; right: 0; background: #f3f2f1; border-top: 1px solid #d0d7de; padding: 3px 12px; display: flex; align-items: center; justify-content: space-between; font-size: 0.76rem; font-family: 'Segoe UI', sans-serif; z-index: 25; box-shadow: 0 -2px 6px rgba(0,0,0,0.04);">
                 <div style="display: flex; align-items: center; gap: 4px; overflow-x: auto;">
                   @for (page of dashboardPages; track page.id) {
                     <div [style.background]="activePageId === page.id ? '#ffffff' : '#e1dfdd'"
@@ -1562,15 +1598,16 @@
                 </div>
 
                 <div style="display: flex; align-items: center; gap: 14px; font-size: 0.72rem; color: #605e5c;">
+                  <span style="color: #64748b; font-size: 0.7rem;">Canvas: 1280 × 720 (16:9)</span>
                   <span style="cursor: pointer; font-weight: 600; color: #008272;" (click)="saveDashboardToFile(false)" title="Save Dashboard to .dbdash (Ctrl+S)">💾 Save (.dbdash)</span>
                   <span style="cursor: pointer; font-weight: 600; color: #0284c7;" (click)="openDashboardFromFile()" title="Open .dbdash file (Ctrl+O)">📂 Load File</span>
                   <span style="cursor: pointer; font-weight: 600; color: #7c3aed;" (click)="exportDashboardToHtml()" title="Export Standalone Interactive HTML">🌐 Export HTML</span>
                 </div>
               </div>
-            </div>
+            </div> <!-- CLOSE .powerbi-canvas-workspace -->
 
-            <!-- RIGHT DOCKABLE POWER BI SIDE PANELS (3 SIDE-BY-SIDE VERTICAL COLUMNS - EXACT POWER BI DESKTOP REPLICA) -->
-            <div style="order: 2; background: #f8fafc; border-left: 1px solid #e1dfdd; display: flex; flex-direction: row; height: 100%; overflow-x: auto; overflow-y: hidden; direction: ltr !important; font-family: 'Segoe UI', sans-serif;">
+            <!-- RIGHT DOCKABLE POWER BI SIDE PANELS (PINNED TO RIGHT EDGE, NO EMPTY VOID) -->
+            <div style="order: 2; flex: 0 0 auto; width: auto; max-width: 710px; margin-left: auto; background: #f8fafc; border-left: 1px solid #e1dfdd; display: flex; flex-direction: row; height: 100%; overflow-x: auto; overflow-y: hidden; direction: ltr !important; font-family: 'Segoe UI', sans-serif; z-index: 10;">
 
               <!-- COLUMN 1: FILTERS (LEFT COLUMN OF RIGHT DOCK - EXACT POWER BI REPLICA) -->
               <div style="width: 210px; min-width: 210px; border-right: 1px solid #e1dfdd; background: #ffffff; display: flex; flex-direction: column; height: 100%; overflow-y: auto;">

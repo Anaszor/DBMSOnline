@@ -23,6 +23,7 @@
     "@popperjs/core": "^2.11.8",
     "apexcharts": "^3.45.0",
     "bootstrap": "^5.3.3",
+    "html2canvas": "^1.4.1",
     "ng-apexcharts": "^1.9.0",
     "ngx-scrollbar": "^15.0.0",
     "rxjs": "~7.8.0",
