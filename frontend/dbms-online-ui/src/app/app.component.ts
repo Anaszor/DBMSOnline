@@ -1791,8 +1791,12 @@ export class AppComponent implements OnInit {
 
   availableFkColumns: string[] = [];
   availablePkColumns: string[] = [];
+  isEditingRelation = false;
+  editingRelationIndex = -1;
 
   openAddRelationModal(): void {
+    this.isEditingRelation = false;
+    this.editingRelationIndex = -1;
     const defaultTbl = this.tables.length > 0 ? this.tables[0].tableName : '';
     this.newRelationForm = {
       fkTable: defaultTbl,
@@ -1805,6 +1809,55 @@ export class AppComponent implements OnInit {
     this.onFkTableChange();
     this.onPkTableChange();
     this.showAddRelationModal = true;
+  }
+
+  openEditRelationModal(rel: TableRelation, index: number, event?: Event): void {
+    if (event) event.stopPropagation();
+    this.isEditingRelation = true;
+    this.editingRelationIndex = index;
+    this.newRelationForm = {
+      fkTable: rel.fkTable,
+      fkColumn: rel.fkColumn,
+      pkTable: rel.pkTable,
+      pkColumn: rel.pkColumn,
+      constraintName: rel.constraintName || `FK_${rel.fkTable}_${rel.pkTable}`,
+      cardinality: rel.cardinality || '1:N'
+    };
+    this.loadColumnsForRelationTables(rel.fkTable, rel.pkTable);
+    this.showAddRelationModal = true;
+  }
+
+  loadColumnsForRelationTables(fkTable: string, pkTable: string): void {
+    const connId = this.selectedConnection?.id;
+    const dbName = this.selectedDatabase;
+
+    const setFkCols = (cols: ColumnSchema[]) => {
+      this.availableFkColumns = cols.map(c => c.columnName);
+      if (!this.newRelationForm.fkColumn && this.availableFkColumns.length > 0) {
+        this.newRelationForm.fkColumn = this.availableFkColumns[0];
+      }
+    };
+
+    const setPkCols = (cols: ColumnSchema[]) => {
+      this.availablePkColumns = cols.map(c => c.columnName);
+      if (!this.newRelationForm.pkColumn && this.availablePkColumns.length > 0) {
+        this.newRelationForm.pkColumn = this.availablePkColumns[0];
+      }
+    };
+
+    const cachedFk = this.allDatabaseColumns.get(fkTable);
+    if (cachedFk && cachedFk.length > 0) {
+      setFkCols(cachedFk);
+    } else if (connId && dbName) {
+      this.apiService.getColumns(connId, dbName, fkTable).subscribe(c => setFkCols(c || []));
+    }
+
+    const cachedPk = this.allDatabaseColumns.get(pkTable);
+    if (cachedPk && cachedPk.length > 0) {
+      setPkCols(cachedPk);
+    } else if (connId && dbName) {
+      this.apiService.getColumns(connId, dbName, pkTable).subscribe(c => setPkCols(c || []));
+    }
   }
 
   onFkTableChange(): void {
@@ -1832,16 +1885,53 @@ export class AppComponent implements OnInit {
     }
 
     const rel: TableRelation = { ...this.newRelationForm };
+    const dbType = Number(this.selectedConnection?.databaseType);
+    const isSqlServer = dbType === DatabaseType.SqlServer;
+    const q = isSqlServer ? (s: string) => `[${s}]` : (s: string) => `"${s}"`;
+
+    if (this.isEditingRelation && this.editingRelationIndex >= 0 && this.editingRelationIndex < this.tableRelations.length) {
+      this.tableRelations[this.editingRelationIndex] = rel;
+      this.tableRelations = [...this.tableRelations];
+      this.saveCustomRelations();
+      this.queryText = `-- Updated FK Constraint (${rel.cardinality})\n-- ${rel.fkTable}.${rel.fkColumn} ──► ${rel.pkTable}.${rel.pkColumn}`;
+      this.showAddRelationModal = false;
+      this.saveSuccessMessage = `✓ Relationship updated: ${rel.fkTable}.${rel.fkColumn} ──► ${rel.pkTable}.${rel.pkColumn}`;
+      setTimeout(() => this.saveSuccessMessage = null, 4000);
+      return;
+    }
+
     this.tableRelations = [...this.tableRelations, rel];
     this.saveCustomRelations();
+
+    this.queryText = `-- Created FK Constraint (${rel.cardinality})\nALTER TABLE ${q(rel.fkTable)} ADD CONSTRAINT ${q(rel.constraintName || 'FK_' + rel.fkTable + '_' + rel.pkTable)} FOREIGN KEY (${q(rel.fkColumn)}) REFERENCES ${q(rel.pkTable)}(${q(rel.pkColumn)});`;
+
+    this.showAddRelationModal = false;
+    this.saveSuccessMessage = `✓ Connected relationship: ${rel.fkTable}.${rel.fkColumn} ──► ${rel.pkTable}.${rel.pkColumn}`;
+    setTimeout(() => this.saveSuccessMessage = null, 4000);
+  }
+
+  deleteRelation(index: number, event?: Event): void {
+    if (event) event.stopPropagation();
+    if (index < 0 || index >= this.tableRelations.length) return;
+
+    const rel = this.tableRelations[index];
+    if (!confirm(`Are you sure you want to delete the relationship between ${rel.fkTable}.${rel.fkColumn} and ${rel.pkTable}.${rel.pkColumn}?`)) {
+      return;
+    }
 
     const dbType = Number(this.selectedConnection?.databaseType);
     const isSqlServer = dbType === DatabaseType.SqlServer;
     const q = isSqlServer ? (s: string) => `[${s}]` : (s: string) => `"${s}"`;
 
-    this.queryText = `-- Created FK Constraint (${rel.cardinality})\nALTER TABLE ${q(rel.fkTable)} ADD CONSTRAINT ${q(rel.constraintName || 'FK_' + rel.fkTable + '_' + rel.pkTable)} FOREIGN KEY (${q(rel.fkColumn)}) REFERENCES ${q(rel.pkTable)}(${q(rel.pkColumn)});`;
+    this.queryText = `-- Drop FK Constraint\nALTER TABLE ${q(rel.fkTable)} DROP CONSTRAINT ${q(rel.constraintName || 'FK_' + rel.fkTable + '_' + rel.pkTable)};`;
+
+    this.tableRelations.splice(index, 1);
+    this.tableRelations = [...this.tableRelations];
+    this.saveCustomRelations();
 
     this.showAddRelationModal = false;
+    this.saveSuccessMessage = `✓ Deleted relationship: ${rel.fkTable}.${rel.fkColumn} ──► ${rel.pkTable}.${rel.pkColumn}`;
+    setTimeout(() => this.saveSuccessMessage = null, 4000);
   }
 
   saveCustomRelations(): void {
@@ -1852,18 +1942,23 @@ export class AppComponent implements OnInit {
   loadCustomRelations(): void {
     if (!this.selectedDatabase) return;
     const saved = localStorage.getItem('custom_rels_' + this.selectedDatabase);
-    if (saved) {
+    if (saved !== null) {
       try {
         const rels = JSON.parse(saved);
-        if (Array.isArray(rels) && rels.length > 0) {
-          // Merge custom relations keeping existing ones
-          const map = new Map<string, TableRelation>();
-          this.tableRelations.forEach(r => map.set(`${r.fkTable}_${r.fkColumn}_${r.pkTable}_${r.pkColumn}`, r));
-          rels.forEach((r: TableRelation) => map.set(`${r.fkTable}_${r.fkColumn}_${r.pkTable}_${r.pkColumn}`, r));
-          this.tableRelations = Array.from(map.values());
+        if (Array.isArray(rels)) {
+          this.tableRelations = rels;
+          return;
         }
       } catch { }
     }
+  }
+
+  resetRelationsToSchema(): void {
+    if (!this.selectedDatabase) return;
+    localStorage.removeItem('custom_rels_' + this.selectedDatabase);
+    this.loadRelations();
+    this.saveSuccessMessage = '✓ Reset relationships to database schema';
+    setTimeout(() => this.saveSuccessMessage = null, 3000);
   }
 
   // --- Create Table Dialog State ---
