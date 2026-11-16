@@ -2565,108 +2565,139 @@ export class AppComponent implements OnInit {
     this.widgetLoadingMap.set(report.id, true);
     const dbName = this.selectedDatabase || this.selectedConnection?.databaseName || '';
 
-    this.apiService.executeReportQuery(report.id, connId, dbName).subscribe({
-      next: (res) => {
-        this.widgetDataMap.set(report.id, res);
-        this.widgetLoadingMap.set(report.id, false);
-        if (res && res.success === false && res.errorMessage) {
-          this.widgetErrorMap.set(report.id, res.errorMessage);
-        } else {
-          this.widgetErrorMap.delete(report.id);
+    // Direct execution using queryText - works for both saved reports and dynamic canvas cards!
+    if (report.queryText && report.queryText.trim()) {
+      this.apiService.executeQuery({
+        connectionId: connId,
+        databaseName: dbName,
+        queryText: report.queryText,
+        maxRows: 500,
+        timeoutSeconds: 30
+      }).subscribe({
+        next: (res) => {
+          this.widgetDataMap.set(report.id, res);
+          this.widgetLoadingMap.set(report.id, false);
+          if (res && res.success === false && res.errorMessage) {
+            this.widgetErrorMap.set(report.id, res.errorMessage);
+          } else {
+            this.widgetErrorMap.delete(report.id);
+          }
+          this.saveDashboardPagesToStorage();
+        },
+        error: (err) => {
+          this.widgetLoadingMap.set(report.id, false);
+          this.widgetErrorMap.set(report.id, err.error?.detail || err.error?.errorMessage || err.message || 'Failed to execute query');
         }
-      },
-      error: (err) => {
-        this.widgetLoadingMap.set(report.id, false);
-        this.widgetErrorMap.set(report.id, err.error?.detail || err.message || 'Failed to execute query');
-      }
-    });
+      });
+      return;
+    }
+
+    // Fallback: only if no queryText and ID is a valid backend Guid
+    const isGuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(report.id);
+    if (isGuid) {
+      this.apiService.executeReportQuery(report.id, connId, dbName).subscribe({
+        next: (res) => {
+          this.widgetDataMap.set(report.id, res);
+          this.widgetLoadingMap.set(report.id, false);
+          if (res && res.success === false && res.errorMessage) {
+            this.widgetErrorMap.set(report.id, res.errorMessage);
+          } else {
+            this.widgetErrorMap.delete(report.id);
+          }
+          this.saveDashboardPagesToStorage();
+        },
+        error: (err) => {
+          this.widgetLoadingMap.set(report.id, false);
+          this.widgetErrorMap.set(report.id, err.error?.detail || err.message || 'Failed to execute query');
+        }
+      });
+    } else {
+      this.widgetLoadingMap.set(report.id, false);
+      this.widgetErrorMap.set(report.id, 'No SQL query configured on visual card. Click Auto-Fix or select a field.');
+    }
   }
 
   autoFixWidgetQuery(report: Report): void {
-    const defaultTable = report.tableName || (this.exportTableList.length > 0 ? this.exportTableList[0].tableName : 'AuditLogs');
+    const defaultTable = report.tableName || (this.exportTableList.length > 0 ? this.exportTableList[0].tableName : 'Categories');
     const connId = this.selectedConnection?.id || (this.connections.length > 0 ? this.connections[0].id : null);
     const dbName = this.selectedDatabase || this.selectedConnection?.databaseName || '';
 
+    const applyFix = (querySql: string, catCol?: string, measCol?: string, agg?: string) => {
+      report.tableName = defaultTable;
+      report.queryText = querySql;
+      if (catCol) report.categoryColumn = catCol;
+      if (measCol) report.measureColumn = measCol;
+      if (agg) report.aggregation = agg as any;
+
+      const isGuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(report.id);
+      if (isGuid) {
+        const reqPayload: CreateReportRequest = {
+          title: report.title,
+          description: report.description,
+          queryText: querySql,
+          widgetType: report.widgetType,
+          categoryColumn: report.categoryColumn,
+          measureColumn: report.measureColumn
+        };
+        this.apiService.updateReport(report.id, reqPayload).subscribe({
+          next: (updated) => {
+            const target = updated ? this.parseReportMetadata(updated) : report;
+            this.refreshWidgetData(target);
+          },
+          error: () => {
+            this.refreshWidgetData(report);
+          }
+        });
+      } else {
+        this.saveDashboardPagesToStorage();
+        this.refreshWidgetData(report);
+      }
+    };
+
     const fixWithCols = (cols: ColumnSchema[]) => {
-      const payload = {
-        connectionId: connId,
-        databaseType: this.getDbTypeName(this.selectedConnection?.databaseType || 1),
-        databaseName: dbName,
-        tableName: defaultTable,
-        failedQuery: report.queryText,
-        errorMessage: (report as any).lastError || 'Query syntax error or column reference mismatch',
-        availableColumns: cols
-      };
+      const textCol = cols.find(c => {
+        const dt = (c.dataType || '').toUpperCase();
+        return dt.includes('VARCHAR') || dt.includes('TEXT') || dt.includes('CHAR') || dt.includes('NVARCHAR');
+      }) || cols[0];
 
-      // Call Gemini Copilot Auto-Fix Endpoint
-      this.apiService.copilotAutoFix(payload).subscribe({
-        next: (res) => {
-          const querySql = (res && res.fixedQuery) ? res.fixedQuery : report.queryText;
-          report.tableName = defaultTable;
-          report.queryText = querySql;
+      const numCol = cols.find(c => {
+        const dt = (c.dataType || '').toUpperCase();
+        return dt.includes('INT') || dt.includes('DECIMAL') || dt.includes('FLOAT') || dt.includes('NUMERIC') || dt.includes('DOUBLE');
+      }) || (cols.length > 1 ? cols[1] : cols[0]);
 
-          const reqPayload: CreateReportRequest = {
-            title: report.title,
-            description: report.description,
-            queryText: querySql,
-            widgetType: report.widgetType,
-            categoryColumn: report.categoryColumn,
-            measureColumn: report.measureColumn
-          };
+      const catCol = textCol ? textCol.columnName : 'Category';
+      const measCol = numCol ? numCol.columnName : 'Value';
+      const isCount = report.widgetType === 'BarChart' || report.widgetType === 'StackedBarChart' || measCol === catCol;
+      const agg = isCount ? 'COUNT' : 'AVG';
 
-          this.apiService.updateReport(report.id, reqPayload).subscribe({
-            next: (updated) => {
-              const target = updated ? this.parseReportMetadata(updated) : report;
-              this.refreshWidgetData(target);
-            }
-          });
-        },
-        error: () => {
-          // Local fallback in case of network unavailability
-          const textCol = cols.find(c => c.dataType.toUpperCase().includes('VARCHAR') || c.dataType.toUpperCase().includes('TEXT') || c.dataType.toUpperCase().includes('CHAR')) || cols[0];
-          const numCol = cols.find(c => c.dataType.toUpperCase().includes('INT') || c.dataType.toUpperCase().includes('DECIMAL') || c.dataType.toUpperCase().includes('FLOAT') || c.dataType.toUpperCase().includes('NUMERIC')) || cols[1] || cols[0];
-          const catCol = textCol ? textCol.columnName : 'Category';
-          const measCol = numCol ? numCol.columnName : 'Value';
-          let agg: 'SUM' | 'AVG' | 'COUNT' | 'MIN' | 'MAX' = 'AVG';
-          const isSqlServer = Number(this.selectedConnection?.databaseType) === DatabaseType.SqlServer;
-          const q = isSqlServer ? (s: string) => `[${s}]` : (s: string) => `"${s}"`;
-          const querySql = isSqlServer
-            ? `SELECT TOP 10 ${q(catCol)} AS Category, ${agg}(${q(measCol)}) AS Value FROM ${q(defaultTable)} WHERE ${q(measCol)} IS NOT NULL GROUP BY ${q(catCol)} ORDER BY Value DESC;`
-            : `SELECT ${q(catCol)} AS Category, ${agg}(${q(measCol)}) AS Value FROM ${q(defaultTable)} WHERE ${q(measCol)} IS NOT NULL GROUP BY ${q(catCol)} ORDER BY Value DESC LIMIT 10;`;
+      const isSqlServer = Number(this.selectedConnection?.databaseType) === DatabaseType.SqlServer;
+      const q = isSqlServer ? (s: string) => `[${s}]` : (s: string) => `"${s}"`;
 
-          report.tableName = defaultTable;
-          report.categoryColumn = catCol;
-          report.measureColumn = measCol;
-          report.aggregation = agg;
-          report.queryText = querySql;
+      let querySql = '';
+      if (isCount) {
+        querySql = isSqlServer
+          ? `SELECT TOP 10 ${q(catCol)} AS Category, COUNT(*) AS Value FROM ${q(defaultTable)} WHERE ${q(catCol)} IS NOT NULL GROUP BY ${q(catCol)} ORDER BY Value DESC;`
+          : `SELECT ${q(catCol)} AS Category, COUNT(*) AS Value FROM ${q(defaultTable)} WHERE ${q(catCol)} IS NOT NULL GROUP BY ${q(catCol)} ORDER BY Value DESC LIMIT 10;`;
+      } else {
+        querySql = isSqlServer
+          ? `SELECT TOP 10 ${q(catCol)} AS Category, ${agg}(${q(measCol)}) AS Value FROM ${q(defaultTable)} WHERE ${q(measCol)} IS NOT NULL GROUP BY ${q(catCol)} ORDER BY Value DESC;`
+          : `SELECT ${q(catCol)} AS Category, ${agg}(${q(measCol)}) AS Value FROM ${q(defaultTable)} WHERE ${q(measCol)} IS NOT NULL GROUP BY ${q(catCol)} ORDER BY Value DESC LIMIT 10;`;
+      }
 
-          const reqPayload: CreateReportRequest = {
-            title: report.title,
-            description: report.description,
-            queryText: querySql,
-            widgetType: report.widgetType,
-            categoryColumn: catCol,
-            measureColumn: measCol
-          };
-
-          this.apiService.updateReport(report.id, reqPayload).subscribe({
-            next: (updated) => {
-              const target = updated ? this.parseReportMetadata(updated) : report;
-              this.refreshWidgetData(target);
-            }
-          });
-        }
-      });
+      applyFix(querySql, catCol, measCol, agg);
     };
 
     const cached = this.allDatabaseColumns.get(defaultTable);
     if (cached && cached.length > 0) {
       fixWithCols(cached);
     } else if (connId && dbName) {
-      this.apiService.getColumns(connId, dbName, defaultTable).subscribe(cols => {
-        const schemaCols = cols || [];
-        this.allDatabaseColumns.set(defaultTable, schemaCols);
-        fixWithCols(schemaCols);
+      this.apiService.getColumns(connId, dbName, defaultTable).subscribe({
+        next: (cols) => {
+          const schemaCols = cols || [];
+          this.allDatabaseColumns.set(defaultTable, schemaCols);
+          fixWithCols(schemaCols);
+        },
+        error: () => fixWithCols(this.columns || [])
       });
     } else {
       fixWithCols(this.columns || []);
@@ -2903,27 +2934,23 @@ export class AppComponent implements OnInit {
       measureColumn: rep.measureColumn
     };
 
-    if (rep.id) {
+    const isGuid = rep.id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rep.id);
+    if (isGuid) {
       this.apiService.updateReport(rep.id, requestPayload).subscribe({
         next: (updated) => {
           this.showReportBuilderModal = false;
           const target = updated ? this.parseReportMetadata(updated) : { ...requestPayload, id: rep.id } as Report;
           this.refreshWidgetData(target);
         },
-        error: () => {}
+        error: () => {
+          this.saveDashboardPagesToStorage();
+          this.refreshWidgetData(rep);
+        }
       });
     } else {
-      this.apiService.createReport(requestPayload).subscribe({
-        next: (created) => {
-          this.showReportBuilderModal = false;
-          this.loadAnalytics();
-          if (created) {
-            const target = this.parseReportMetadata(created);
-            this.refreshWidgetData(target);
-          }
-        },
-        error: () => {}
-      });
+      this.showReportBuilderModal = false;
+      this.saveDashboardPagesToStorage();
+      this.refreshWidgetData(rep);
     }
   }
 
@@ -2931,10 +2958,18 @@ export class AppComponent implements OnInit {
     if (event) event.stopPropagation();
     if (!confirm(`Are you sure you want to delete report widget '${report.title}'?`)) return;
 
-    this.apiService.deleteReport(report.id).subscribe({
-      next: () => this.loadAnalytics(),
-      error: (err) => alert('Failed to delete report: ' + (err.error?.detail || err.message))
-    });
+    const isGuid = report.id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(report.id);
+    this.savedReports = this.savedReports.filter(r => r.id !== report.id);
+    this.widgetCanvasState.delete(report.id);
+    this.widgetDataMap.delete(report.id);
+    this.saveDashboardPagesToStorage();
+
+    if (isGuid) {
+      this.apiService.deleteReport(report.id).subscribe({
+        next: () => {},
+        error: () => {}
+      });
+    }
   }
 
   loadPresetSampleQuery(preset: string): void {
@@ -4676,9 +4711,16 @@ export class AppComponent implements OnInit {
     const targetPageId = this.activePageId || 'page-1';
     const table = this.exportTableList.length > 0 ? this.exportTableList[0].tableName : (this.tablesOnly.length > 0 ? this.tablesOnly[0].tableName : 'Employees');
 
-    const cols = this.allDatabaseColumns.get(table) || [];
-    const textCol = cols.find(c => c.dataType.toUpperCase().includes('VARCHAR') || c.dataType.toUpperCase().includes('TEXT') || c.dataType.toUpperCase().includes('CHAR'))?.columnName || 'Department';
-    const numCol = cols.find(c => c.dataType.toUpperCase().includes('INT') || c.dataType.toUpperCase().includes('DECIMAL') || c.dataType.toUpperCase().includes('FLOAT'))?.columnName || 'Salary';
+    const cols = this.allDatabaseColumns.get(table) || (this.selectedTable === table ? this.columns : []) || [];
+    const textCol = cols.find(c => {
+      const dt = (c.dataType || '').toUpperCase();
+      return dt.includes('VARCHAR') || dt.includes('TEXT') || dt.includes('CHAR') || dt.includes('NVARCHAR');
+    })?.columnName || (cols.length > 0 ? cols[0].columnName : 'Department');
+
+    const numCol = cols.find(c => {
+      const dt = (c.dataType || '').toUpperCase();
+      return dt.includes('INT') || dt.includes('DECIMAL') || dt.includes('FLOAT') || dt.includes('NUMERIC') || dt.includes('DOUBLE');
+    })?.columnName || (cols.length > 1 ? cols[1].columnName : textCol);
 
     const defaultTitles: Record<string, string> = {
       'ClusteredColumnChart': `${numCol} by ${textCol}`,
@@ -4697,10 +4739,14 @@ export class AppComponent implements OnInit {
     let query = '';
     if (type === 'KpiVisual') {
       query = `SELECT 'Total' AS Category, SUM(${q(numCol)}) AS Value FROM ${q(table)};`;
-    } else if (type === 'BarChart' || type === 'StackedBarChart') {
-      query = `SELECT ${q(textCol)} AS Category, COUNT(*) AS Value FROM ${q(table)} GROUP BY ${q(textCol)} ORDER BY Value DESC LIMIT 10;`;
+    } else if (type === 'BarChart' || type === 'StackedBarChart' || numCol === textCol) {
+      query = isSqlServer
+        ? `SELECT TOP 10 ${q(textCol)} AS Category, COUNT(*) AS Value FROM ${q(table)} WHERE ${q(textCol)} IS NOT NULL GROUP BY ${q(textCol)} ORDER BY Value DESC;`
+        : `SELECT ${q(textCol)} AS Category, COUNT(*) AS Value FROM ${q(table)} WHERE ${q(textCol)} IS NOT NULL GROUP BY ${q(textCol)} ORDER BY Value DESC LIMIT 10;`;
     } else {
-      query = `SELECT ${q(textCol)} AS Category, AVG(${q(numCol)}) AS Value FROM ${q(table)} WHERE ${q(numCol)} IS NOT NULL GROUP BY ${q(textCol)} ORDER BY Value DESC LIMIT 10;`;
+      query = isSqlServer
+        ? `SELECT TOP 10 ${q(textCol)} AS Category, AVG(${q(numCol)}) AS Value FROM ${q(table)} WHERE ${q(numCol)} IS NOT NULL GROUP BY ${q(textCol)} ORDER BY Value DESC;`
+        : `SELECT ${q(textCol)} AS Category, AVG(${q(numCol)}) AS Value FROM ${q(table)} WHERE ${q(numCol)} IS NOT NULL GROUP BY ${q(textCol)} ORDER BY Value DESC LIMIT 10;`;
     }
 
     const title = defaultTitles[type] || `${type} Visual`;

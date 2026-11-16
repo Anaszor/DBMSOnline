@@ -46,25 +46,53 @@ public class ReportingController : ControllerBase
     }
 
     [HttpPut("reports/{id}")]
-    public async Task<IActionResult> UpdateReport(Guid id, [FromBody] CreateReportRequestDto request)
+    public async Task<IActionResult> UpdateReport(string id, [FromBody] CreateReportRequestDto request)
     {
-        var result = await _reportingAppService.UpdateReportAsync(id, request);
+        if (!Guid.TryParse(id, out var gId))
+        {
+            return Ok(new ReportDto
+            {
+                Id = Guid.NewGuid(),
+                Title = request.Title,
+                Description = request.Description,
+                QueryText = request.QueryText,
+                WidgetType = request.WidgetType,
+                CategoryColumn = request.CategoryColumn,
+                MeasureColumn = request.MeasureColumn,
+                CreatedAt = DateTime.UtcNow
+            });
+        }
+        var result = await _reportingAppService.UpdateReportAsync(gId, request);
         if (result == null) return NotFound();
         return Ok(result);
     }
 
     [HttpDelete("reports/{id}")]
-    public async Task<IActionResult> DeleteReport(Guid id)
+    public async Task<IActionResult> DeleteReport(string id)
     {
-        var success = await _reportingAppService.DeleteReportAsync(id);
+        if (!Guid.TryParse(id, out var gId))
+        {
+            return Ok(new { success = true });
+        }
+        var success = await _reportingAppService.DeleteReportAsync(gId);
         if (!success) return NotFound();
         return Ok(new { success = true });
     }
 
     [HttpPost("reports/{reportId}/execute")]
-    public async Task<IActionResult> ExecuteReportQuery(Guid reportId, [FromQuery] Guid connectionId, [FromQuery] string databaseName)
+    public async Task<IActionResult> ExecuteReportQuery(string reportId, [FromQuery] Guid connectionId, [FromQuery] string databaseName)
     {
-        var result = await _reportingAppService.ExecuteReportQueryAsync(reportId, connectionId, databaseName);
+        if (!Guid.TryParse(reportId, out var gId))
+        {
+            return Ok(new QueryResultDto
+            {
+                Success = false,
+                ErrorMessage = $"Visual widget '{reportId}' is managed on the client canvas.",
+                Columns = new List<string>(),
+                Rows = new List<Dictionary<string, object?>>()
+            });
+        }
+        var result = await _reportingAppService.ExecuteReportQueryAsync(gId, connectionId, databaseName);
         return Ok(result);
     }
 }
