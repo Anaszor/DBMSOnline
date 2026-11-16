@@ -246,6 +246,10 @@ export class AppComponent implements OnInit {
   @HostListener('document:click', ['$event'])
   onDocumentClick(event?: MouseEvent): void {
     this.closeContextMenu();
+    if (this.wasJustResizingOrDragging) {
+      this.wasJustResizingOrDragging = false;
+      return;
+    }
     if (event) {
       const target = event.target as HTMLElement;
       if (target) {
@@ -256,11 +260,20 @@ export class AppComponent implements OnInit {
           target.closest('.powerbi-canvas-card') ||
           target.closest('.powerbi-ribbon') ||
           target.closest('.powerbi-sidebar') ||
+          target.closest('.powerbi-right-panel') ||
+          target.closest('.powerbi-dock') ||
+          target.closest('.powerbi-format-pane') ||
+          target.closest('.powerbi-visualizations-pane') ||
+          target.closest('.powerbi-filter-pane') ||
+          target.closest('.powerbi-data-pane') ||
+          target.closest('.powerbi-canvas-bottom-bar') ||
           target.closest('.modal-card') ||
           target.closest('.modal-overlay') ||
+          target.closest('.color-picker') ||
           target.closest('button') ||
           target.closest('input') ||
-          target.closest('select')
+          target.closest('select') ||
+          target.closest('label')
         ) {
           return;
         }
@@ -1688,6 +1701,10 @@ export class AppComponent implements OnInit {
       this.draggingTable = null;
     }
     if (this.activeDragWidget || this.activeResizeWidget) {
+      this.wasJustResizingOrDragging = true;
+      setTimeout(() => {
+        this.wasJustResizingOrDragging = false;
+      }, 250);
       this.activeDragWidget = null;
       this.activeResizeWidget = null;
 
@@ -2411,6 +2428,7 @@ export class AppComponent implements OnInit {
   widgetCanvasState: Map<string, { x: number; y: number; width: number; height: number }> = new Map();
   activeDragWidget: { id: string; startX: number; startY: number; initX: number; initY: number } | null = null;
   activeResizeWidget: { id: string; startX: number; startY: number; initW: number; initH: number } | null = null;
+  wasJustResizingOrDragging = false;
 
   widgetDataMap: Map<string, QueryResult> = new Map();
   widgetLoadingMap: Map<string, boolean> = new Map();
@@ -2460,11 +2478,29 @@ export class AppComponent implements OnInit {
   }
 
   expandCanvasSize(dw: number, dh: number): void {
-    this.canvasSheetWidth = Math.max(1200, this.canvasSheetWidth + dw);
-    this.canvasSheetHeight = Math.max(700, this.canvasSheetHeight + dh);
+    this.canvasSheetWidth = Math.max(800, this.canvasSheetWidth + dw);
+    this.canvasSheetHeight = Math.max(500, this.canvasSheetHeight + dh);
     this.saveDashboardPagesToStorage();
-    this.saveSuccessMessage = `✓ Canvas enlarged to ${this.canvasSheetWidth} × ${this.canvasSheetHeight}px`;
+    const action = dw >= 0 ? 'enlarged' : 'shrunk';
+    this.saveSuccessMessage = `✓ Canvas ${action} to ${this.canvasSheetWidth} × ${this.canvasSheetHeight}px`;
     setTimeout(() => this.saveSuccessMessage = null, 3000);
+  }
+
+  shrinkCanvasSize(dw: number = 200, dh: number = 150): void {
+    this.expandCanvasSize(-dw, -dh);
+  }
+
+  resetCanvasSize(): void {
+    this.canvasSheetWidth = 1600;
+    this.canvasSheetHeight = 900;
+    this.saveDashboardPagesToStorage();
+    this.saveSuccessMessage = `✓ Canvas reset to 1600 × 900px`;
+    setTimeout(() => this.saveSuccessMessage = null, 3000);
+  }
+
+  isCustomCanvasPreset(): boolean {
+    const key = `${this.canvasSheetWidth}x${this.canvasSheetHeight}`;
+    return !['1000x600', '1280x720', '1600x900', '1920x1080', '2400x1200'].includes(key);
   }
 
   getWidgetBounds(reportId: string, index: number): { x: number; y: number; width: number; height: number } {
@@ -2500,6 +2536,8 @@ export class AppComponent implements OnInit {
   onWidgetDragStart(reportId: string, event: MouseEvent, index: number): void {
     event.stopPropagation();
     event.preventDefault();
+    this.selectedWidgetId = reportId;
+    this.wasJustResizingOrDragging = true;
     const bounds = this.getWidgetBounds(reportId, index);
     this.activeDragWidget = {
       id: reportId,
@@ -2513,6 +2551,8 @@ export class AppComponent implements OnInit {
   onWidgetResizeStart(reportId: string, event: MouseEvent, index: number): void {
     event.stopPropagation();
     event.preventDefault();
+    this.selectedWidgetId = reportId;
+    this.wasJustResizingOrDragging = true;
     const bounds = this.getWidgetBounds(reportId, index);
     this.activeResizeWidget = {
       id: reportId,
@@ -2567,6 +2607,10 @@ export class AppComponent implements OnInit {
   @HostListener('document:mouseup')
   onDocumentMouseUp(): void {
     if (this.activeDragWidget || this.activeResizeWidget) {
+      this.wasJustResizingOrDragging = true;
+      setTimeout(() => {
+        this.wasJustResizingOrDragging = false;
+      }, 250);
       if (this.selectedDatabase) {
         const layoutObj: Record<string, any> = {};
         this.widgetCanvasState.forEach((val, key) => layoutObj[key] = val);
@@ -2598,7 +2642,9 @@ export class AppComponent implements OnInit {
           topN: meta.topN !== undefined ? meta.topN : report.topN,
           sortDirection: meta.sortDirection || report.sortDirection,
           valueFormat: meta.valueFormat || report.valueFormat,
-          pageId: meta.pageId || 'page-1'
+          pageId: meta.pageId || 'page-1',
+          formatting: meta.formatting || report.formatting,
+          analytics: meta.analytics || report.analytics
         };
       } catch {}
     }
@@ -2623,7 +2669,8 @@ export class AppComponent implements OnInit {
                 title: local.title || br.title,
                 widgetType: local.widgetType || br.widgetType,
                 pageId: local.pageId || br.pageId || 'page-1',
-                formatting: local.formatting || br.formatting
+                formatting: local.formatting || br.formatting,
+                analytics: local.analytics || br.analytics
               });
             } else {
               localMap.set(br.id, br);
@@ -3017,7 +3064,9 @@ export class AppComponent implements OnInit {
       topN: rep.topN,
       sortDirection: rep.sortDirection,
       valueFormat: rep.valueFormat,
-      pageId: rep.pageId || this.activePageId
+      pageId: rep.pageId || this.activePageId,
+      formatting: rep.formatting,
+      analytics: rep.analytics
     };
 
     const requestPayload: CreateReportRequest = {
@@ -3035,17 +3084,25 @@ export class AppComponent implements OnInit {
         next: (updated) => {
           this.showReportBuilderModal = false;
           const target = updated ? this.parseReportMetadata(updated) : { ...requestPayload, id: rep.id } as Report;
-          this.refreshWidgetData(target);
+          target.formatting = { ...(target.formatting || {}), ...(rep.formatting || {}) };
+          target.analytics = { ...(target.analytics || {}), ...(rep.analytics || {}) };
+          const idx = this.savedReports.findIndex(r => r.id === rep.id);
+          if (idx !== -1) {
+            this.savedReports[idx] = { ...this.savedReports[idx], ...target, formatting: target.formatting, analytics: target.analytics };
+          }
+          if (this.selectedWidget && this.selectedWidget.id === rep.id) {
+            this.selectedWidget.formatting = { ...target.formatting };
+            this.selectedWidget.analytics = { ...target.analytics };
+          }
+          this.saveDashboardPagesToStorage();
         },
         error: () => {
           this.saveDashboardPagesToStorage();
-          this.refreshWidgetData(rep);
         }
       });
     } else {
       this.showReportBuilderModal = false;
       this.saveDashboardPagesToStorage();
-      this.refreshWidgetData(rep);
     }
   }
 
@@ -3174,6 +3231,103 @@ export class AppComponent implements OnInit {
   powerBiActiveRightTab: 'visualizations' | 'filters' | 'data' = 'visualizations';
   powerBiActiveVisualTab: 'build' | 'format' | 'analytics' = 'build';
   powerBiFormatSubTab: 'visual' | 'general' = 'visual';
+  formatSearchQuery: string = '';
+  expandedFormatSections: Set<string> = new Set([
+    'title', 'effects', 'properties', 'xaxis', 'yaxis', 'secyaxis', 'lines', 'shadearea',
+    'bars', 'columns', 'slices', 'detaillabels', 'rotation', 'callout', 'categorylabel',
+    'gaugeaxis', 'gaugecolors', 'grid', 'columnheaders', 'values', 'totals',
+    'datalabels', 'serieslabels', 'markers', 'legend', 'gridlines', 'zoomslider',
+    'plotarea', 'waterfallcols', 'funnelcolors', 'treemapcolors', 'mapsettings',
+    'mapcontrols', 'mapbubbles', 'slicersettings', 'slicerheader', 'slicervalues'
+  ]);
+
+  getVisualCategory(widgetType?: string): 'bar' | 'column' | 'line' | 'area' | 'pie' | 'card' | 'gauge' | 'table' | 'scatter' | 'funnel' | 'waterfall' | 'treemap' | 'map' | 'slicer' | 'other' {
+    if (!widgetType) return 'bar';
+    const t = widgetType.toLowerCase();
+    if (t.includes('pie') || t.includes('donut')) return 'pie';
+    if (t === 'card' || t.includes('multirowcard') || t.includes('kpi') || t.includes('scorecard')) return 'card';
+    if (t.includes('table') || t.includes('matrix')) return 'table';
+    if (t.includes('gauge')) return 'gauge';
+    if (t.includes('slicer')) return 'slicer';
+    if (t.includes('scatter')) return 'scatter';
+    if (t.includes('funnel')) return 'funnel';
+    if (t.includes('waterfall')) return 'waterfall';
+    if (t.includes('treemap')) return 'treemap';
+    if (t.includes('map')) return 'map';
+    if (t.includes('area')) return 'area';
+    if (t.includes('line')) return 'line';
+    if (t.includes('column')) return 'column';
+    if (t.includes('bar')) return 'bar';
+    return 'bar';
+  }
+
+  getWidgetCardBackground(rep: Report): string {
+    if (!rep) return '#ffffff';
+    if (rep.formatting?.showBackground === false) return 'transparent';
+    const color = rep.formatting?.backgroundColor || rep.formatting?.plotAreaColor || (rep.formatting as any)?.cardBackgroundColor || '#ffffff';
+    const opacity = rep.formatting?.backgroundOpacity;
+    if (opacity !== undefined && opacity !== null && opacity > 0) {
+      const alpha = Math.max(0, Math.min(1, (100 - opacity) / 100));
+      return this.hexToRgba(color, alpha);
+    }
+    return color;
+  }
+
+  hexToRgba(hex: string, alpha: number): string {
+    if (!hex) return `rgba(255, 255, 255, ${alpha})`;
+    if (hex.startsWith('rgba') || hex.startsWith('rgb')) return hex;
+    let c = hex.replace('#', '');
+    if (c.length === 3) {
+      c = c.split('').map(x => x + x).join('');
+    }
+    const num = parseInt(c, 16);
+    if (isNaN(num)) return hex;
+    const r = (num >> 16) & 255;
+    const g = (num >> 8) & 255;
+    const b = num & 255;
+    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  }
+
+  toggleFormatSection(id: string): void {
+    if (this.expandedFormatSections.has(id)) {
+      this.expandedFormatSections.delete(id);
+    } else {
+      this.expandedFormatSections.add(id);
+    }
+  }
+
+  isFormatSectionExpanded(id: string): boolean {
+    return this.expandedFormatSections.has(id);
+  }
+
+  isFormatSectionMatched(title: string): boolean {
+    if (!this.formatSearchQuery || !this.formatSearchQuery.trim()) return true;
+    const q = this.formatSearchQuery.trim().toLowerCase();
+    const t = title.toLowerCase();
+    if (t.includes(q)) return true;
+    if (t.includes('effect') && (q.includes('bg') || q.includes('back') || q.includes('color') || q.includes('border') || q.includes('shadow') || q.includes('transpar'))) return true;
+    if (t.includes('plot') && (q.includes('bg') || q.includes('back') || q.includes('color') || q.includes('transpar') || q.includes('plot'))) return true;
+    if (t.includes('marker') && (q.includes('color') || q.includes('dot') || q.includes('point') || q.includes('shape') || q.includes('size'))) return true;
+    if (t.includes('slice') && (q.includes('color') || q.includes('pie') || q.includes('donut') || q.includes('hole'))) return true;
+    if (t.includes('bar') && (q.includes('color') || q.includes('spacing') || q.includes('width'))) return true;
+    if (t.includes('column') && (q.includes('color') || q.includes('spacing') || q.includes('width'))) return true;
+    if (t.includes('line') && (q.includes('color') || q.includes('width') || q.includes('stroke') || q.includes('curve'))) return true;
+    if (t.includes('title') && (q.includes('text') || q.includes('font') || q.includes('align') || q.includes('name'))) return true;
+    if (t.includes('callout') && (q.includes('font') || q.includes('value') || q.includes('metric') || q.includes('number') || q.includes('color'))) return true;
+    if (t.includes('label') && (q.includes('value') || q.includes('font') || q.includes('percent') || q.includes('text'))) return true;
+    return false;
+  }
+
+  toggleFormatToggle(key: keyof VisualFormattingConfig, event?: Event): void {
+    if (event) event.stopPropagation();
+    if (!this.selectedWidget) return;
+    if (!this.selectedWidget.formatting) {
+      this.selectedWidget.formatting = {};
+    }
+    const current = (this.selectedWidget.formatting as any)[key];
+    const newVal = current === false ? true : (current === undefined ? false : !current);
+    this.updateSelectedWidgetFormatting(key, newVal);
+  }
 
   getWidgetAverageY(report: Report): number {
     const bars = this.getWidgetChartBars(report);
@@ -3215,7 +3369,7 @@ export class AppComponent implements OnInit {
         isPositive: isPos,
         heightPct,
         bottomPct,
-        color: isPos ? '#10b981' : '#ef4444'
+        color: isPos ? (report.formatting?.waterfallIncreaseColor || '#107c41') : (report.formatting?.waterfallDecreaseColor || '#d83b01')
       };
     });
 
@@ -3228,7 +3382,7 @@ export class AppComponent implements OnInit {
       isPositive: currentCumulative >= 0,
       heightPct: Math.min(90, Math.max(10, (Math.abs(currentCumulative) / maxVal) * 100)),
       bottomPct: 0,
-      color: '#008272'
+      color: report.formatting?.waterfallTotalColor || '#0078d4'
     });
 
     return steps;
@@ -3587,6 +3741,62 @@ export class AppComponent implements OnInit {
   hoveredLinePointMap: Map<string, { x: number; y: number; category: string; formattedCategory: string; value: number; formattedValue: string } | null> = new Map();
   widgetDrillLevelMap: Map<string, number> = new Map();
   focusModeWidgetId: string | null = null;
+  widgetSearchOpenMap: Map<string, boolean> = new Map();
+  widgetSearchQueryMap: Map<string, string> = new Map();
+
+  isWidgetSearchOpen(id: string): boolean {
+    return !!this.widgetSearchOpenMap.get(id);
+  }
+
+  toggleWidgetSearch(id: string, event?: Event): void {
+    if (event) event.stopPropagation();
+    const curr = !!this.widgetSearchOpenMap.get(id);
+    this.widgetSearchOpenMap.set(id, !curr);
+    if (curr) {
+      this.widgetSearchQueryMap.delete(id);
+    }
+  }
+
+  getWidgetSearchQuery(id: string): string {
+    return this.widgetSearchQueryMap.get(id) || '';
+  }
+
+  setWidgetSearchQuery(id: string, q: string): void {
+    this.widgetSearchQueryMap.set(id, q);
+  }
+
+  sortWidget(rep: Report, direction: 'ASC' | 'DESC', event?: Event): void {
+    if (event) event.stopPropagation();
+    rep.sortDirection = direction;
+    this.saveDashboardPagesToStorage();
+    this.saveSuccessMessage = `✓ Sorted ${rep.title || 'visual'} ${direction === 'ASC' ? 'Ascending' : 'Descending'}`;
+    setTimeout(() => this.saveSuccessMessage = null, 2500);
+  }
+
+  toggleWidgetSortColumn(rep: Report, event?: Event): void {
+    if (event) event.stopPropagation();
+    (rep as any).sortBy = (rep as any).sortBy === 'category' ? 'value' : 'category';
+    this.saveDashboardPagesToStorage();
+    this.saveSuccessMessage = `✓ Sorted by ${(rep as any).sortBy === 'category' ? 'Category Name' : 'Metric Value'}`;
+    setTimeout(() => this.saveSuccessMessage = null, 2500);
+  }
+
+  stepResizeWidget(id: string, dw: number, dh: number, event?: Event): void {
+    if (event) event.stopPropagation();
+    const curr = this.widgetCanvasState.get(id) || { x: 20, y: 20, width: 380, height: 300 };
+    const newW = Math.min(this.canvasSheetWidth - (curr.x || 0), Math.max(240, (curr.width || 380) + dw));
+    const newH = Math.min(this.canvasSheetHeight - (curr.y || 0), Math.max(180, (curr.height || 300) + dh));
+    this.widgetCanvasState.set(id, { ...curr, width: newW, height: newH });
+    this.saveDashboardPagesToStorage();
+  }
+
+  getReportById(id: string): Report | undefined {
+    return this.savedReports.find(r => r.id === id);
+  }
+
+  closeFocusMode(): void {
+    this.focusModeWidgetId = null;
+  }
 
   setHoveredLinePoint(reportId: string, pt: any, event?: MouseEvent): void {
     if (event) event.stopPropagation();
@@ -4909,6 +5119,422 @@ export class AppComponent implements OnInit {
   dataPaneOpen = true;
   sidebarWidth = 340;
 
+  filterPaneSearchQuery: string = '';
+  expandedFilterCards: Set<string> = new Set(['cat_selected', 'meas_selected']);
+  filterTypeMap: Map<string, 'basic' | 'advanced' | 'topN'> = new Map();
+  filterBasicSearchMap: Map<string, string> = new Map();
+  filterBasicSelections: Map<string, Set<string>> = new Map();
+  filterLockedSet: Set<string> = new Set();
+  filterHiddenSet: Set<string> = new Set();
+
+  filterAdvancedConditionMap: Map<string, {
+    op1: string;
+    val1: string;
+    logic: 'And' | 'Or';
+    op2: string;
+    val2: string;
+  }> = new Map();
+
+  filterTopNMap: Map<string, {
+    type: 'Top' | 'Bottom';
+    count: number;
+    byMeasure?: string;
+  }> = new Map();
+
+  pageLevelFilters: { id: string; column: string; tableName?: string; label: string }[] = [];
+  allPagesFilters: { id: string; column: string; tableName?: string; label: string }[] = [];
+  showAddFilterDropdown: 'visual' | 'page' | 'all' | null = null;
+  customVisualFilters: Map<string, { id: string; column: string; tableName?: string }[]> = new Map();
+
+  toggleFilterCard(cardKey: string): void {
+    if (this.expandedFilterCards.has(cardKey)) {
+      this.expandedFilterCards.delete(cardKey);
+    } else {
+      this.expandedFilterCards.add(cardKey);
+    }
+  }
+
+  isFilterCardExpanded(cardKey: string): boolean {
+    return this.expandedFilterCards.has(cardKey);
+  }
+
+  getFilterType(cardKey: string): 'basic' | 'advanced' | 'topN' {
+    return this.filterTypeMap.get(cardKey) || 'basic';
+  }
+
+  setFilterType(cardKey: string, type: 'basic' | 'advanced' | 'topN'): void {
+    this.filterTypeMap.set(cardKey, type);
+  }
+
+  toggleFilterLock(cardKey: string): void {
+    if (this.filterLockedSet.has(cardKey)) {
+      this.filterLockedSet.delete(cardKey);
+    } else {
+      this.filterLockedSet.add(cardKey);
+    }
+  }
+
+  isFilterLocked(cardKey: string): boolean {
+    return this.filterLockedSet.has(cardKey);
+  }
+
+  toggleFilterHide(cardKey: string): void {
+    if (this.filterHiddenSet.has(cardKey)) {
+      this.filterHiddenSet.delete(cardKey);
+    } else {
+      this.filterHiddenSet.add(cardKey);
+    }
+  }
+
+  isFilterHidden(cardKey: string): boolean {
+    return this.filterHiddenSet.has(cardKey);
+  }
+
+  clearFilterCard(cardKey: string): void {
+    this.filterBasicSelections.delete(cardKey);
+    this.filterAdvancedConditionMap.delete(cardKey);
+    this.filterTopNMap.delete(cardKey);
+    this.filterBasicSearchMap.delete(cardKey);
+  }
+
+  clearAllVisualFilters(): void {
+    if (this.selectedWidget) {
+      this.clearFilterCard(`visual_${this.selectedWidget.id}_cat`);
+      this.clearFilterCard(`visual_${this.selectedWidget.id}_meas`);
+      this.customVisualFilters.delete(this.selectedWidget.id);
+    }
+  }
+
+  clearAllPageFilters(): void {
+    for (const pf of this.pageLevelFilters) {
+      this.clearFilterCard(`page_${pf.id}`);
+    }
+    this.pageLevelFilters = [];
+  }
+
+  clearAllPagesFilters(): void {
+    for (const af of this.allPagesFilters) {
+      this.clearFilterCard(`all_${af.id}`);
+    }
+    this.allPagesFilters = [];
+  }
+
+  getAdvFilter(cardKey: string): { op1: string; val1: string; logic: 'And' | 'Or'; op2: string; val2: string } {
+    let f = this.filterAdvancedConditionMap.get(cardKey);
+    if (!f) {
+      f = { op1: 'contains', val1: '', logic: 'And', op2: 'contains', val2: '' };
+      this.filterAdvancedConditionMap.set(cardKey, f);
+    }
+    return f;
+  }
+
+  getTopNFilter(cardKey: string): { type: 'Top' | 'Bottom'; count: number; byMeasure?: string } {
+    let t = this.filterTopNMap.get(cardKey);
+    if (!t) {
+      t = { type: 'Top', count: 5, byMeasure: this.selectedWidget?.measureColumn || 'Value' };
+      this.filterTopNMap.set(cardKey, t);
+    }
+    return t;
+  }
+
+  getFilterCardSummary(cardKey: string, colName: string): string {
+    const filterType = this.filterTypeMap.get(cardKey) || 'basic';
+    if (filterType === 'topN') {
+      const t = this.filterTopNMap.get(cardKey);
+      return t ? `${t.type} ${t.count} items` : 'Top 5 items';
+    }
+    if (filterType === 'advanced') {
+      const a = this.filterAdvancedConditionMap.get(cardKey);
+      return a && a.val1 ? `${a.op1} "${a.val1}"` : 'is (All)';
+    }
+    const set = this.filterBasicSelections.get(cardKey);
+    if (!set || set.size === 0) return 'is (All)';
+    if (set.has('__none__')) return 'is (None)';
+    const arr = Array.from(set);
+    if (arr.length <= 2) return `is ${arr.join(', ')}`;
+    return `is ${arr.slice(0, 2).join(', ')} +${arr.length - 2}`;
+  }
+
+  getDistinctColumnValues(colName?: string, tableName?: string, report?: Report | null): { value: string; count: number }[] {
+    if (!colName) return [];
+    const rep = report || this.selectedWidget;
+    if (rep) {
+      const res = this.widgetDataMap.get(rep.id);
+      if (res && res.rows && res.rows.length > 0) {
+        const counts = new Map<string, number>();
+        for (const row of res.rows) {
+          const keys = Object.keys(row);
+          let val: any = undefined;
+          for (const k of keys) {
+            if (k.toLowerCase() === colName.toLowerCase()) {
+              val = row[k];
+              break;
+            }
+          }
+          if (val === undefined && colName.toLowerCase() === (rep.categoryColumn || '').toLowerCase() && row['Category'] !== undefined) {
+            val = row['Category'];
+          }
+          if (val === undefined && colName.toLowerCase() === (rep.measureColumn || '').toLowerCase() && row['Value'] !== undefined) {
+            val = row['Value'];
+          }
+          const strVal = String(val ?? '(Blank)');
+          counts.set(strVal, (counts.get(strVal) || 0) + 1);
+        }
+        if (counts.size > 0) {
+          return Array.from(counts.entries()).map(([value, count]) => ({ value, count }));
+        }
+      }
+    }
+    return [
+      { value: 'Engineering', count: 2 },
+      { value: 'Sales', count: 1 },
+      { value: 'Marketing', count: 1 },
+      { value: 'Finance', count: 1 }
+    ];
+  }
+
+  getFilteredDistinctValues(cardKey: string, distinctVals: { value: string; count: number }[]): { value: string; count: number }[] {
+    const q = (this.filterBasicSearchMap.get(cardKey) || '').trim().toLowerCase();
+    if (!q) return distinctVals;
+    return distinctVals.filter(item => item.value.toLowerCase().includes(q));
+  }
+
+  isValSelectedInFilter(cardKey: string, val: string): boolean {
+    const set = this.filterBasicSelections.get(cardKey);
+    if (!set || set.size === 0) return true;
+    return set.has(val);
+  }
+
+  isAllSelected(cardKey: string, distinctVals: { value: string; count: number }[]): boolean {
+    const set = this.filterBasicSelections.get(cardKey);
+    if (!set || set.size === 0) return true;
+    if (set.has('__none__')) return false;
+    return distinctVals.every(item => set.has(item.value));
+  }
+
+  toggleSelectAll(cardKey: string, distinctVals: { value: string; count: number }[], event: any): void {
+    if (this.filterLockedSet.has(cardKey)) return;
+    const checked = event.target?.checked;
+    if (checked) {
+      this.filterBasicSelections.delete(cardKey);
+    } else {
+      this.filterBasicSelections.set(cardKey, new Set(['__none__']));
+    }
+  }
+
+  toggleValInFilter(cardKey: string, val: string, inputVals: { value: string; count: number }[] | string[]): void {
+    if (this.filterLockedSet.has(cardKey)) return;
+    const allVals: string[] = (inputVals && inputVals.length > 0 && typeof inputVals[0] === 'object')
+      ? (inputVals as { value: string; count: number }[]).map(d => d.value)
+      : (inputVals as string[] || []);
+    let set = this.filterBasicSelections.get(cardKey);
+    if (!set || set.size === 0) {
+      set = new Set(allVals.filter(v => v !== val));
+      this.filterBasicSelections.set(cardKey, set);
+      return;
+    }
+    if (set.has('__none__')) {
+      set = new Set([val]);
+      this.filterBasicSelections.set(cardKey, set);
+      return;
+    }
+    if (set.has(val)) {
+      set.delete(val);
+      if (set.size === 0) {
+        set.add('__none__');
+      }
+    } else {
+      set.add(val);
+    }
+    if (allVals.length > 0 && set.size >= allVals.length) {
+      this.filterBasicSelections.delete(cardKey);
+    }
+  }
+
+  evaluateAdvancedFilter(val: string, op1: string, val1: string, logic: 'And' | 'Or' = 'And', op2?: string, val2?: string): boolean {
+    const matchCond = (v: string, op: string, target: string): boolean => {
+      if (!target && op !== 'blank' && op !== 'notBlank') return true;
+      const sVal = (v ?? '').toLowerCase();
+      const sTarget = (target ?? '').toLowerCase();
+      const nVal = Number(v);
+      const nTarget = Number(target);
+
+      switch (op) {
+        case 'contains': return sVal.includes(sTarget);
+        case 'notContains': return !sVal.includes(sTarget);
+        case 'startsWith': return sVal.startsWith(sTarget);
+        case 'is': return sVal === sTarget;
+        case 'isNot': return sVal !== sTarget;
+        case 'greaterThan': return !isNaN(nVal) && !isNaN(nTarget) && nVal > nTarget;
+        case 'lessThan': return !isNaN(nVal) && !isNaN(nTarget) && nVal < nTarget;
+        case 'greaterOrEqual': return !isNaN(nVal) && !isNaN(nTarget) && nVal >= nTarget;
+        case 'lessOrEqual': return !isNaN(nVal) && !isNaN(nTarget) && nVal <= nTarget;
+        case 'blank': return !v || v === 'null' || v === '(Blank)';
+        case 'notBlank': return !!v && v !== 'null' && v !== '(Blank)';
+        default: return true;
+      }
+    };
+
+    const res1 = matchCond(val, op1, val1);
+    if (!op2 || !val2) return res1;
+    const res2 = matchCond(val, op2, val2);
+    return logic === 'Or' ? (res1 || res2) : (res1 && res2);
+  }
+
+  addFilterField(target: 'visual' | 'page' | 'all', column: string, tableName?: string): void {
+    const id = 'f_' + Date.now().toString(36) + Math.random().toString(36).substring(2, 5);
+    if (target === 'visual' && this.selectedWidget) {
+      const list = this.customVisualFilters.get(this.selectedWidget.id) || [];
+      list.push({ id, column, tableName });
+      this.customVisualFilters.set(this.selectedWidget.id, list);
+      this.expandedFilterCards.add(`visual_${this.selectedWidget.id}_${id}`);
+    } else if (target === 'page') {
+      this.pageLevelFilters.push({ id, column, tableName, label: column });
+      this.expandedFilterCards.add(`page_${id}`);
+    } else if (target === 'all') {
+      this.allPagesFilters.push({ id, column, tableName, label: column });
+      this.expandedFilterCards.add(`all_${id}`);
+    }
+    this.showAddFilterDropdown = null;
+  }
+
+  removeCustomVisualFilter(widgetId: string, filterId: string): void {
+    const list = this.customVisualFilters.get(widgetId) || [];
+    this.customVisualFilters.set(widgetId, list.filter(f => f.id !== filterId));
+    this.clearFilterCard(`visual_${widgetId}_${filterId}`);
+  }
+
+  removePageFilter(id: string): void {
+    this.pageLevelFilters = this.pageLevelFilters.filter(f => f.id !== id);
+    this.clearFilterCard(`page_${id}`);
+  }
+
+  removeAllPagesFilter(id: string): void {
+    this.allPagesFilters = this.allPagesFilters.filter(f => f.id !== id);
+    this.clearFilterCard(`all_${id}`);
+  }
+
+  isFilterCardMatched(colName: string): boolean {
+    if (!this.filterPaneSearchQuery) return true;
+    return (colName || '').toLowerCase().includes(this.filterPaneSearchQuery.toLowerCase());
+  }
+
+  getVisualFieldWellConfig(): {
+    well1Label: string;
+    well1Role: 'category';
+    well2Label: string;
+    well2Role: 'measure';
+    showSecondary: boolean;
+    secondaryLabel: string;
+    showLegend: boolean;
+    legendLabel: string;
+    showSmallMultiples: boolean;
+    showTooltips: boolean;
+  } {
+    const type = this.selectedWidget?.widgetType || 'ClusteredColumnChart';
+    if (type === 'PieChart' || type === 'DonutChart' || type === 'Treemap' || type === 'FunnelChart') {
+      return {
+        well1Label: 'Legend',
+        well1Role: 'category',
+        well2Label: 'Values',
+        well2Role: 'measure',
+        showSecondary: true,
+        secondaryLabel: 'Details',
+        showLegend: false,
+        legendLabel: 'Legend',
+        showSmallMultiples: false,
+        showTooltips: true
+      };
+    }
+    if (type === 'StackedBarChart' || type === 'ClusteredBarChart' || (type as string) === '100%StackedBarChart') {
+      return {
+        well1Label: 'Y-axis',
+        well1Role: 'category',
+        well2Label: 'X-axis',
+        well2Role: 'measure',
+        showSecondary: false,
+        secondaryLabel: 'Secondary',
+        showLegend: true,
+        legendLabel: 'Legend',
+        showSmallMultiples: true,
+        showTooltips: true
+      };
+    }
+    if (type === 'Table' || type === 'Matrix' || (type as string) === 'DataTable') {
+      return {
+        well1Label: 'Columns',
+        well1Role: 'category',
+        well2Label: 'Values',
+        well2Role: 'measure',
+        showSecondary: true,
+        secondaryLabel: 'Secondary Values',
+        showLegend: false,
+        legendLabel: 'Legend',
+        showSmallMultiples: false,
+        showTooltips: false
+      };
+    }
+    if (type === 'GaugeChart' || type === 'KpiVisual' || type === 'Card' || (type as string) === 'MultiRowCard') {
+      return {
+        well1Label: 'Trend / Grouping',
+        well1Role: 'category',
+        well2Label: 'Value',
+        well2Role: 'measure',
+        showSecondary: true,
+        secondaryLabel: 'Target Value',
+        showLegend: false,
+        legendLabel: 'Legend',
+        showSmallMultiples: false,
+        showTooltips: true
+      };
+    }
+    if (type === 'Slicer') {
+      return {
+        well1Label: 'Field',
+        well1Role: 'category',
+        well2Label: 'Default Value',
+        well2Role: 'measure',
+        showSecondary: false,
+        secondaryLabel: 'Secondary',
+        showLegend: false,
+        legendLabel: 'Legend',
+        showSmallMultiples: false,
+        showTooltips: false
+      };
+    }
+    return {
+      well1Label: 'X-axis',
+      well1Role: 'category',
+      well2Label: 'Y-axis',
+      well2Role: 'measure',
+      showSecondary: true,
+      secondaryLabel: 'Secondary y-axis',
+      showLegend: true,
+      legendLabel: 'Legend',
+      showSmallMultiples: true,
+      showTooltips: true
+    };
+  }
+
+  get visualFieldWells() {
+    return this.getVisualFieldWellConfig();
+  }
+
+  getWidgetAverageYPct(report: Report): number {
+    const bars = this.getWidgetChartBars(report, true);
+    if (bars.length === 0) return 50;
+    const avg = bars.reduce((acc, b) => acc + b.value, 0) / bars.length;
+    const max = Math.max(...bars.map(b => Math.abs(b.value)), 1);
+    return Math.min(95, Math.max(5, (avg / max) * 100));
+  }
+
+  getWidgetConstantYPct(report: Report): number {
+    const val = report.analytics?.constantLineValue || 50;
+    const bars = this.getWidgetChartBars(report, true);
+    const max = Math.max(...bars.map(b => Math.abs(b.value)), 100);
+    return Math.min(95, Math.max(5, (val / max) * 100));
+  }
+
   get selectedWidget(): Report | null {
     if (this.selectedWidgetId) {
       const found = this.savedReports.find(r => r.id === this.selectedWidgetId);
@@ -4926,24 +5552,149 @@ export class AppComponent implements OnInit {
     return ['OLP', 'LP', 'DAILY', 'EVENT', 'MONTHLY'];
   }
 
-  updateSeriesColor(category: string, color: string): void {
-    if (!this.selectedWidget) return;
-    if (!this.selectedWidget.formatting) {
-      this.selectedWidget.formatting = {};
+  normalizeHexColor(color: string | undefined | null, fallback: string = '#008272'): string {
+    if (!color || typeof color !== 'string') return fallback;
+    const trimmed = color.trim();
+    if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) return trimmed;
+    if (/^#[0-9a-fA-F]{3}$/.test(trimmed)) {
+      return '#' + trimmed[1] + trimmed[1] + trimmed[2] + trimmed[2] + trimmed[3] + trimmed[3];
     }
-    if (!this.selectedWidget.formatting.seriesColors) {
-      this.selectedWidget.formatting.seriesColors = {};
-    }
-    this.selectedWidget.formatting.seriesColors[category] = color;
-    this.editingReportId = this.selectedWidget.id;
-    this.saveReportWidget();
+    return fallback;
   }
 
-  getSeriesColor(category: string, defaultColor: string): string {
-    if (this.selectedWidget?.formatting?.seriesColors?.[category]) {
-      return this.selectedWidget.formatting.seriesColors[category];
+  getWidgetTextColor(report: Report | null, fallback: string = '#323130'): string {
+    if (!report) return fallback;
+    return this.normalizeHexColor(report.formatting?.textColor, fallback);
+  }
+
+  getWidgetCategoryTextColor(report: Report | null, fallback: string = '#323130'): string {
+    if (!report || !report.formatting) return fallback;
+    const f = report.formatting;
+    const isBar = report.widgetType === 'BarChart' || report.widgetType === 'StackedBarChart' || report.widgetType === 'ClusteredBarChart' || report.widgetType === 'PercentStackedBarChart';
+    const c = f.categoryLabelColor ||
+      (isBar ? (f.yAxisColor || f.xAxisColor) : (f.xAxisColor || f.yAxisColor)) ||
+      f.textColor ||
+      fallback;
+    return this.normalizeHexColor(c, fallback);
+  }
+
+  getWidgetValueTextColor(report: Report | null, fallback: string = '#0078d4'): string {
+    if (!report || !report.formatting) return fallback;
+    const f = report.formatting;
+    const isBar = report.widgetType === 'BarChart' || report.widgetType === 'StackedBarChart' || report.widgetType === 'ClusteredBarChart' || report.widgetType === 'PercentStackedBarChart';
+    const c = f.dataLabelColor ||
+      f.calloutColor ||
+      (isBar ? (f.xAxisColor || f.yAxisColor) : (f.yAxisColor || f.xAxisColor)) ||
+      (f as any).valueColor ||
+      fallback;
+    return this.normalizeHexColor(c, fallback);
+  }
+
+  getWidgetTitleColor(report: Report | null, fallback: string = '#201f1e'): string {
+    if (!report || !report.formatting) return fallback;
+    const c = report.formatting.titleColor || report.formatting.textColor || fallback;
+    return this.normalizeHexColor(c, fallback);
+  }
+
+  getWidgetLegendTextColor(report: Report | null, fallback: string = '#323130'): string {
+    if (!report || !report.formatting) return fallback;
+    const c = report.formatting.legendColor || report.formatting.categoryLabelColor || report.formatting.textColor || fallback;
+    return this.normalizeHexColor(c, fallback);
+  }
+
+  updateWidgetCategoryTextColor(color: string): void {
+    if (!this.selectedWidget) return;
+    this.updateSelectedWidgetFormatting('categoryLabelColor', color);
+    const isBar = this.selectedWidget.widgetType === 'BarChart' || this.selectedWidget.widgetType === 'StackedBarChart' || this.selectedWidget.widgetType === 'ClusteredBarChart' || this.selectedWidget.widgetType === 'PercentStackedBarChart';
+    if (isBar) {
+      this.updateSelectedWidgetFormatting('yAxisColor', color);
+    } else {
+      this.updateSelectedWidgetFormatting('xAxisColor', color);
     }
-    return defaultColor;
+  }
+
+  updateWidgetValueTextColor(color: string): void {
+    if (!this.selectedWidget) return;
+    this.updateSelectedWidgetFormatting('dataLabelColor', color);
+    const isBar = this.selectedWidget.widgetType === 'BarChart' || this.selectedWidget.widgetType === 'StackedBarChart' || this.selectedWidget.widgetType === 'ClusteredBarChart' || this.selectedWidget.widgetType === 'PercentStackedBarChart';
+    if (isBar) {
+      this.updateSelectedWidgetFormatting('xAxisColor', color);
+    } else {
+      this.updateSelectedWidgetFormatting('yAxisColor', color);
+    }
+    if (this.selectedWidget.widgetType === 'KpiCard' || this.selectedWidget.widgetType === 'Card') {
+      this.updateSelectedWidgetFormatting('calloutColor', color);
+    }
+  }
+
+  updateWidgetBackgroundColor(color: string): void {
+    if (!this.selectedWidget) return;
+    this.updateSelectedWidgetFormatting('backgroundColor', color);
+    this.updateSelectedWidgetFormatting('showBackground', true);
+    if (this.selectedWidget.formatting?.backgroundOpacity === 100) {
+      this.updateSelectedWidgetFormatting('backgroundOpacity', 0);
+    }
+  }
+
+  getWidgetSeriesColor(rep: Report | null, category: string, defaultColor: string): string {
+    const target = rep || this.selectedWidget;
+    if (!target) return this.normalizeHexColor(defaultColor, '#008272');
+    if (target.formatting?.seriesColors) {
+      if (target.formatting.seriesColors[category]) {
+        return this.normalizeHexColor(target.formatting.seriesColors[category], defaultColor);
+      }
+      const trimmed = category ? category.trim() : '';
+      if (trimmed && target.formatting.seriesColors[trimmed]) {
+        return this.normalizeHexColor(target.formatting.seriesColors[trimmed], defaultColor);
+      }
+    }
+    if (target.formatting?.barColor && (target.widgetType?.includes('Bar') || target.widgetType === 'BarChart')) {
+      return this.normalizeHexColor(target.formatting.barColor, defaultColor);
+    }
+    if (target.formatting?.columnColor && (target.widgetType?.includes('Column') || target.widgetType === 'ColumnChart')) {
+      return this.normalizeHexColor(target.formatting.columnColor, defaultColor);
+    }
+    return this.normalizeHexColor(defaultColor, '#008272');
+  }
+
+  updateWidgetSeriesColor(rep: Report | null, category: string, color: string): void {
+    const target = rep || this.selectedWidget;
+    if (!target) return;
+    if (!target.formatting) {
+      target.formatting = {};
+    }
+    const currentSeries = target.formatting.seriesColors ? { ...target.formatting.seriesColors } : {};
+    currentSeries[category] = color;
+    const trimmed = category ? category.trim() : '';
+    if (trimmed) {
+      currentSeries[trimmed] = color;
+    }
+    const newFormatting: VisualFormattingConfig = {
+      ...target.formatting,
+      seriesColors: currentSeries
+    };
+    target.formatting = newFormatting;
+    this.editingReportId = target.id;
+    const idx = this.savedReports.findIndex(r => r.id === target.id);
+    if (idx !== -1) {
+      this.savedReports[idx] = {
+        ...this.savedReports[idx],
+        formatting: newFormatting
+      };
+      this.savedReports = [...this.savedReports];
+    }
+    if (this.selectedWidget && this.selectedWidget.id === target.id) {
+      this.selectedWidget.formatting = newFormatting;
+    }
+    this.saveDashboardPagesToStorage();
+  }
+
+  updateSeriesColor(category: string, color: string): void {
+    this.updateWidgetSeriesColor(this.selectedWidget, category, color);
+  }
+
+  getSeriesColor(category: string, defaultColor: string, rep?: Report): string {
+    return this.getWidgetSeriesColor(rep || this.selectedWidget, category, defaultColor);
   }
 
   updateSelectedWidgetFormatting(key: keyof VisualFormattingConfig, value: any): void {
@@ -4951,9 +5702,45 @@ export class AppComponent implements OnInit {
     if (!this.selectedWidget.formatting) {
       this.selectedWidget.formatting = {};
     }
-    (this.selectedWidget.formatting as any)[key] = value;
+    const newFormatting: VisualFormattingConfig = {
+      ...this.selectedWidget.formatting,
+      [key]: value
+    };
+    if (key === 'backgroundColor') {
+      newFormatting.showBackground = true;
+      if (newFormatting.backgroundOpacity === 100) {
+        newFormatting.backgroundOpacity = 0;
+      }
+    }
+    if (key === 'borderColor') {
+      newFormatting.showBorder = true;
+    }
+    this.selectedWidget.formatting = newFormatting;
     this.editingReportId = this.selectedWidget.id;
-    this.saveReportWidget();
+    const idx = this.savedReports.findIndex(r => r.id === this.selectedWidget!.id);
+    if (idx !== -1) {
+      this.savedReports[idx] = {
+        ...this.savedReports[idx],
+        formatting: newFormatting
+      };
+      this.savedReports = [...this.savedReports];
+    }
+    this.saveDashboardPagesToStorage();
+  }
+
+  updateWidgetDimension(reportId: string, prop: 'x' | 'y' | 'width' | 'height', val: any): void {
+    const num = Math.round(Number(val));
+    if (isNaN(num)) return;
+    const curr = this.widgetCanvasState.get(reportId) || { x: 20, y: 20, width: 380, height: 300 };
+    const updated = { ...curr, [prop]: Math.max(10, num) };
+    this.widgetCanvasState.set(reportId, updated);
+    this.saveDashboardPagesToStorage();
+  }
+
+  getWidgetBoundProp(reportId: string, prop: 'x' | 'y' | 'width' | 'height'): number {
+    const b = this.widgetCanvasState.get(reportId);
+    if (b && typeof b[prop] === 'number') return Math.round(b[prop]);
+    return prop === 'width' ? 380 : prop === 'height' ? 300 : 20;
   }
 
   editingBoxTitleId: string | null = null;
@@ -4967,14 +5754,22 @@ export class AppComponent implements OnInit {
     if (!this.selectedWidget) return;
     this.selectedWidget.title = newTitle;
     this.editingReportId = this.selectedWidget.id;
-    this.saveReportWidget();
+    const idx = this.savedReports.findIndex(r => r.id === this.selectedWidget!.id);
+    if (idx !== -1) {
+      this.savedReports[idx] = { ...this.savedReports[idx], title: newTitle };
+    }
+    this.saveDashboardPagesToStorage();
   }
 
   updateReportTitle(report: Report, newTitle: string): void {
     if (!report) return;
     report.title = newTitle;
     this.editingReportId = report.id;
-    this.saveReportWidget(report);
+    const idx = this.savedReports.findIndex(r => r.id === report.id);
+    if (idx !== -1) {
+      this.savedReports[idx] = { ...this.savedReports[idx], title: newTitle };
+    }
+    this.saveDashboardPagesToStorage();
   }
 
   updateSelectedWidgetAnalytics(key: keyof VisualAnalyticsConfig, value: any): void {
@@ -4982,9 +5777,20 @@ export class AppComponent implements OnInit {
     if (!this.selectedWidget.analytics) {
       this.selectedWidget.analytics = {};
     }
-    (this.selectedWidget.analytics as any)[key] = value;
+    const newAnalytics: VisualAnalyticsConfig = {
+      ...this.selectedWidget.analytics,
+      [key]: value
+    };
+    this.selectedWidget.analytics = newAnalytics;
     this.editingReportId = this.selectedWidget.id;
-    this.saveReportWidget();
+    const idx = this.savedReports.findIndex(r => r.id === this.selectedWidget!.id);
+    if (idx !== -1) {
+      this.savedReports[idx] = {
+        ...this.savedReports[idx],
+        analytics: newAnalytics
+      };
+    }
+    this.saveDashboardPagesToStorage();
   }
 
 
@@ -5437,11 +6243,97 @@ export class AppComponent implements OnInit {
       }
     }
 
+    // In-card search filter (toggled by 🔍)
+    const searchQuery = (this.widgetSearchQueryMap.get(report.id) || '').trim().toLowerCase();
+    if (searchQuery) {
+      raw = raw.filter(r => (r.category || '').toLowerCase().includes(searchQuery) || String(r.value).includes(searchQuery));
+    }
+
+    // Apply Live Power BI Filters Pane (Visual, Page, and All-Pages filters)
+    if (!ignoreSlicer) {
+      // 1. Visual Category Filter
+      const catKey = `visual_${report.id}_cat`;
+      const catBasic = this.filterBasicSelections.get(catKey);
+      if (catBasic && catBasic.size > 0) {
+        if (catBasic.has('__none__')) {
+          raw = [];
+        } else {
+          raw = raw.filter(r => catBasic.has(r.category));
+        }
+      }
+      const catAdv = this.filterAdvancedConditionMap.get(catKey);
+      if (catAdv && catAdv.val1) {
+        raw = raw.filter(r => this.evaluateAdvancedFilter(r.category, catAdv.op1, catAdv.val1, catAdv.logic, catAdv.op2, catAdv.val2));
+      }
+      const catTopN = this.filterTopNMap.get(catKey);
+      if (catTopN && catTopN.count > 0) {
+        raw.sort((a, b) => catTopN.type === 'Top' ? b.value - a.value : a.value - b.value);
+        raw = raw.slice(0, catTopN.count);
+      }
+
+      // 2. Visual Measure Filter
+      const measKey = `visual_${report.id}_meas`;
+      const measAdv = this.filterAdvancedConditionMap.get(measKey);
+      if (measAdv && measAdv.val1) {
+        raw = raw.filter(r => this.evaluateAdvancedFilter(String(r.value), measAdv.op1, measAdv.val1, measAdv.logic, measAdv.op2, measAdv.val2));
+      }
+
+      // 3. Custom Visual Filters
+      const customFilters = this.customVisualFilters.get(report.id) || [];
+      for (const cf of customFilters) {
+        const cfKey = `visual_${report.id}_${cf.id}`;
+        const cfBasic = this.filterBasicSelections.get(cfKey);
+        if (cfBasic && cfBasic.size > 0) {
+          if (cfBasic.has('__none__')) {
+            raw = [];
+          } else {
+            raw = raw.filter(r => cfBasic.has(r.category));
+          }
+        }
+      }
+
+      // 4. Page-Level Filters
+      for (const pf of this.pageLevelFilters) {
+        const pfKey = `page_${pf.id}`;
+        const pfBasic = this.filterBasicSelections.get(pfKey);
+        if (pfBasic && pfBasic.size > 0) {
+          if (pfBasic.has('__none__')) {
+            raw = [];
+          } else if (pf.column.toLowerCase() === (report.categoryColumn || '').toLowerCase()) {
+            raw = raw.filter(r => pfBasic.has(r.category));
+          }
+        }
+        const pfAdv = this.filterAdvancedConditionMap.get(pfKey);
+        if (pfAdv && pfAdv.val1 && pf.column.toLowerCase() === (report.categoryColumn || '').toLowerCase()) {
+          raw = raw.filter(r => this.evaluateAdvancedFilter(r.category, pfAdv.op1, pfAdv.val1, pfAdv.logic, pfAdv.op2, pfAdv.val2));
+        }
+      }
+
+      // 5. All-Pages Filters
+      for (const af of this.allPagesFilters) {
+        const afKey = `all_${af.id}`;
+        const afBasic = this.filterBasicSelections.get(afKey);
+        if (afBasic && afBasic.size > 0) {
+          if (afBasic.has('__none__')) {
+            raw = [];
+          } else if (af.column.toLowerCase() === (report.categoryColumn || '').toLowerCase()) {
+            raw = raw.filter(r => afBasic.has(r.category));
+          }
+        }
+        const afAdv = this.filterAdvancedConditionMap.get(afKey);
+        if (afAdv && afAdv.val1 && af.column.toLowerCase() === (report.categoryColumn || '').toLowerCase()) {
+          raw = raw.filter(r => this.evaluateAdvancedFilter(r.category, afAdv.op1, afAdv.val1, afAdv.logic, afAdv.op2, afAdv.val2));
+        }
+      }
+    }
+
     const isLineChart = report.widgetType === 'LineChart' || report.widgetType === 'AreaChart' || report.widgetType === 'LineAndStackedColumn' || report.widgetType === 'LineAndClusteredColumn' || report.widgetType === 'StackedAreaChart';
     const isDateAxis = isLineChart || raw.some(r => r.category.includes('T') || r.category.match(/^\d{4}-\d{2}-\d{2}/));
+    const sortBy = (report as any).sortBy || (isDateAxis ? 'category' : 'value');
+    const sortDir = report.sortDirection || (sortBy === 'category' ? 'ASC' : 'DESC');
 
-    if (isDateAxis) {
-      const dir = (report.sortDirection || 'ASC') === 'DESC' ? -1 : 1;
+    if (sortBy === 'category') {
+      const dir = sortDir === 'DESC' ? -1 : 1;
       raw.sort((a, b) => {
         const da = new Date(a.category).getTime();
         const db = new Date(b.category).getTime();
@@ -5449,7 +6341,6 @@ export class AppComponent implements OnInit {
         return a.category.localeCompare(b.category) * dir;
       });
     } else {
-      const sortDir = report.sortDirection || 'DESC';
       raw.sort((a, b) => sortDir === 'DESC' ? b.value - a.value : a.value - b.value);
     }
 
@@ -5461,14 +6352,15 @@ export class AppComponent implements OnInit {
     const colors = ['#04a9f5', '#10b981', '#f4c22b', '#a855f7', '#ec4899', '#3b82f6', '#14b8a6', '#f97316'];
 
     return raw.map((r, idx) => {
-      const customColor = report.formatting?.seriesColors?.[r.category];
+      const defaultColor = colors[idx % colors.length];
+      const color = this.getWidgetSeriesColor(report, r.category, defaultColor);
       return {
         category: r.category,
         formattedCategory: this.formatCategoryLabel(r.category),
         value: r.value,
         formattedValue: this.formatValue(r.value, report.valueFormat),
         percentage: Math.min(100, Math.max(5, Math.round((Math.abs(r.value) / max) * 100))),
-        color: customColor || colors[idx % colors.length]
+        color
       };
     });
   }
@@ -5609,7 +6501,7 @@ export class AppComponent implements OnInit {
 
       return {
         path,
-        color: b.color,
+        color: this.getSeriesColor(b.category, b.color, report),
         label: b.category,
         value: b.value,
         formattedText,
@@ -5625,7 +6517,7 @@ export class AppComponent implements OnInit {
   }
 
   getWidgetTitle(report: Report): string {
-    if (report.title && !report.title.startsWith('New Visual Report')) {
+    if (report.title && report.title.trim()) {
       return report.title;
     }
     const agg = report.aggregation || 'Sum';
@@ -5646,7 +6538,7 @@ export class AppComponent implements OnInit {
       const item = {
         strokeDasharray: `${dash} ${circumference - dash}`,
         strokeDashoffset: -currentOffset,
-        color: b.color,
+        color: this.getSeriesColor(b.category, b.color, report),
         label: b.category,
         percentage: pct,
         formattedValue: b.formattedValue
