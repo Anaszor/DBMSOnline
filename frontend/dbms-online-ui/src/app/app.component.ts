@@ -217,6 +217,24 @@ export class AppComponent implements OnInit {
       }
       return;
     }
+
+    // Intercept Ctrl+S or Cmd+S to Save Dashboard when in BI Studio
+    if ((event.ctrlKey || event.metaKey) && (event.key === 's' || event.key === 'S')) {
+      if (this.activeTab === 'bi' || this.activeTab === 'reporting') {
+        event.preventDefault();
+        this.saveDashboardToFile(event.shiftKey);
+        return;
+      }
+    }
+
+    // Intercept Ctrl+O or Cmd+O to Open Dashboard when in BI Studio
+    if ((event.ctrlKey || event.metaKey) && (event.key === 'o' || event.key === 'O')) {
+      if (this.activeTab === 'bi' || this.activeTab === 'reporting') {
+        event.preventDefault();
+        this.openDashboardFromFile();
+        return;
+      }
+    }
   }
 
   @HostListener('document:click', ['$event'])
@@ -225,6 +243,9 @@ export class AppComponent implements OnInit {
     if (event) {
       const target = event.target as HTMLElement;
       if (target) {
+        if (!target.closest('.dashboard-file-dropdown-container')) {
+          this.dashboardFileMenuOpen = false;
+        }
         if (
           target.closest('.powerbi-canvas-card') ||
           target.closest('.powerbi-ribbon') ||
@@ -3483,13 +3504,497 @@ export class AppComponent implements OnInit {
     }
   }
 
-  // MULTI-PAGE DASHBOARD CANVAS STATE & STORAGE
+  // MULTI-PAGE DASHBOARD CANVAS STATE & STORAGE (DRAW.IO / POWER BI STYLE FILE SYSTEM)
   dashboardPages: { id: string; name: string; order: number }[] = [
     { id: 'page-1', name: 'Page 1', order: 1 },
     { id: 'page-2', name: 'Page 2', order: 2 }
   ];
   activePageId: string = 'page-1';
   saveSuccessMessage: string | null = null;
+  dashboardFileName: string = 'Analytics_Dashboard';
+  dashboardFileHandle: any = null;
+  dashboardIsModified: boolean = false;
+  dashboardFileMenuOpen: boolean = false;
+  editingPageId: string | null = null;
+  editingPageName: string = '';
+
+  get activePage(): { id: string; name: string; order: number } | undefined {
+    return this.dashboardPages.find(p => p.id === this.activePageId) || this.dashboardPages[0];
+  }
+
+  toggleDashboardFileMenu(event?: Event): void {
+    if (event) event.stopPropagation();
+    this.dashboardFileMenuOpen = !this.dashboardFileMenuOpen;
+  }
+
+  closeDashboardFileMenu(): void {
+    this.dashboardFileMenuOpen = false;
+  }
+
+  onDashboardTitleChange(): void {
+    this.dashboardIsModified = true;
+    this.saveDashboardPagesToStorage();
+  }
+
+  startRenamePage(pageId: string, currentName: string, event?: Event): void {
+    if (event) event.stopPropagation();
+    this.editingPageId = pageId;
+    this.editingPageName = currentName;
+  }
+
+  savePageRename(page: { id: string; name: string; order: number }): void {
+    if (this.editingPageName.trim()) {
+      page.name = this.editingPageName.trim();
+      this.saveDashboardPagesToStorage();
+      this.dashboardIsModified = true;
+    }
+    this.editingPageId = null;
+  }
+
+  newDashboard(): void {
+    this.closeDashboardFileMenu();
+    if (this.dashboardIsModified) {
+      if (!confirm('You have unsaved changes in your dashboard. Would you like to create a new dashboard anyway?')) {
+        return;
+      }
+    }
+    this.dashboardFileName = 'Untitled_Dashboard';
+    this.dashboardFileHandle = null;
+    this.dashboardPages = [
+      { id: 'page-1', name: 'Page 1', order: 1 }
+    ];
+    this.activePageId = 'page-1';
+    this.savedReports = [];
+    this.widgetCanvasState.clear();
+    this.widgetDataMap.clear();
+    this.dashboardIsModified = false;
+    this.saveDashboardPagesToStorage();
+    this.saveSuccessMessage = '✓ Created new empty dashboard canvas';
+    setTimeout(() => this.saveSuccessMessage = null, 4000);
+  }
+
+  buildDashboardPayload(): any {
+    const layoutObj: Record<string, any> = {};
+    this.widgetCanvasState.forEach((val, key) => layoutObj[key] = val);
+
+    const cachedDataObj: Record<string, any> = {};
+    this.widgetDataMap.forEach((val, key) => {
+      if (val && val.rows) {
+        cachedDataObj[key] = {
+          columns: val.columns,
+          rows: val.rows.slice(0, 100),
+          rowsAffected: val.rowsAffected || (val.rows ? val.rows.length : 0)
+        };
+      }
+    });
+
+    return {
+      format: 'DBMSOnline-Dashboard',
+      version: '1.0.0',
+      exportedAt: new Date().toISOString(),
+      metadata: {
+        title: this.dashboardFileName,
+        database: this.selectedDatabase || '',
+        activePageId: this.activePageId
+      },
+      canvasSettings: {
+        aspectRatio: this.whiteboardAspectRatio,
+        bgColor: this.whiteboardBgColor,
+        wallpaperColor: this.whiteboardWallpaperColor,
+        filterPaneBg: this.whiteboardFilterPaneBg,
+        filterCardBg: this.whiteboardFilterCardBg,
+        snapToGrid: this.whiteboardSnapToGrid,
+        showGrid: this.whiteboardShowGrid
+      },
+      pages: this.dashboardPages.map(page => ({
+        id: page.id,
+        name: page.name,
+        order: page.order,
+        widgets: this.savedReports
+          .filter(r => (r.pageId || 'page-1') === page.id)
+          .map(r => ({
+            id: r.id,
+            title: r.title,
+            widgetType: r.widgetType,
+            description: r.description,
+            queryText: r.queryText,
+            categoryColumn: r.categoryColumn,
+            measureColumn: r.measureColumn,
+            aggregation: r.aggregation,
+            tableName: r.tableName,
+            filterNulls: r.filterNulls,
+            topN: r.topN,
+            sortDirection: r.sortDirection,
+            valueFormat: r.valueFormat,
+            formatting: r.formatting,
+            layout: layoutObj[r.id] || { x: 40, y: 40, width: 380, height: 300 }
+          }))
+      })),
+      cachedData: cachedDataObj
+    };
+  }
+
+  async saveDashboardToFile(promptSaveAs: boolean = false): Promise<void> {
+    this.closeDashboardFileMenu();
+    this.saveDashboardPagesToStorage();
+    const payload = this.buildDashboardPayload();
+    const jsonStr = JSON.stringify(payload, null, 2);
+
+    // Try modern Native File System Access API (real desktop app feel)
+    if ('showSaveFilePicker' in window && (!this.dashboardFileHandle || promptSaveAs)) {
+      try {
+        const handle = await (window as any).showSaveFilePicker({
+          suggestedName: `${this.dashboardFileName}.dbdash`,
+          types: [
+            {
+              description: 'DBMSOnline Dashboard (*.dbdash)',
+              accept: { 'application/json': ['.dbdash', '.json'] }
+            }
+          ]
+        });
+        const writable = await handle.createWritable();
+        await writable.write(jsonStr);
+        await writable.close();
+        this.dashboardFileHandle = handle;
+        this.dashboardFileName = handle.name.replace(/\.(dbdash|json)$/i, '');
+        this.dashboardIsModified = false;
+        this.saveSuccessMessage = `✓ Saved to "${handle.name}"`;
+        setTimeout(() => this.saveSuccessMessage = null, 4000);
+        return;
+      } catch (err: any) {
+        if (err.name === 'AbortError') return; // User cancelled dialog
+      }
+    } else if (this.dashboardFileHandle && !promptSaveAs) {
+      try {
+        const writable = await this.dashboardFileHandle.createWritable();
+        await writable.write(jsonStr);
+        await writable.close();
+        this.dashboardIsModified = false;
+        this.saveSuccessMessage = `✓ Saved to "${this.dashboardFileHandle.name}"`;
+        setTimeout(() => this.saveSuccessMessage = null, 4000);
+        return;
+      } catch (err) {
+        // Fall back to download below if write permission failed
+      }
+    }
+
+    // Standard download fallback
+    const blob = new Blob([jsonStr], { type: 'application/json;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const fileName = `${this.dashboardFileName || 'Dashboard'}.dbdash`;
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+
+    this.dashboardIsModified = false;
+    this.saveSuccessMessage = `✓ Saved & downloaded "${fileName}"`;
+    setTimeout(() => this.saveSuccessMessage = null, 4000);
+  }
+
+  async openDashboardFromFile(): Promise<void> {
+    this.closeDashboardFileMenu();
+    if ('showOpenFilePicker' in window) {
+      try {
+        const [handle] = await (window as any).showOpenFilePicker({
+          types: [
+            {
+              description: 'DBMSOnline Dashboard (*.dbdash, *.json)',
+              accept: { 'application/json': ['.dbdash', '.json'] }
+            }
+          ],
+          multiple: false
+        });
+        const file = await handle.getFile();
+        const text = await file.text();
+        const data = JSON.parse(text);
+        this.dashboardFileHandle = handle;
+        this.loadDashboardData(data, file.name);
+        return;
+      } catch (err: any) {
+        if (err.name === 'AbortError') return;
+      }
+    }
+
+    // Fallback: trigger hidden input file click
+    const input = document.getElementById('dashboardFileInput') as HTMLInputElement;
+    if (input) input.click();
+  }
+
+  importDashboardFromFile(event: Event): void {
+    const input = event.target as HTMLInputElement;
+    if (!input.files || input.files.length === 0) return;
+    const file = input.files[0];
+    const reader = new FileReader();
+    reader.onload = (e: any) => {
+      try {
+        const data = JSON.parse(e.target.result);
+        this.dashboardFileHandle = null;
+        this.loadDashboardData(data, file.name);
+      } catch (err) {
+        alert('Failed to parse dashboard file. Please ensure it is a valid .dbdash or .json file.');
+      }
+    };
+    reader.readAsText(file);
+    input.value = '';
+  }
+
+  loadDashboardData(data: any, fileName?: string): void {
+    if (!data.pages || !Array.isArray(data.pages)) {
+      alert('Invalid dashboard format: Missing pages array.');
+      return;
+    }
+
+    if (fileName) {
+      this.dashboardFileName = fileName.replace(/\.(dbdash|json)$/i, '');
+    } else if (data.metadata?.title) {
+      this.dashboardFileName = data.metadata.title;
+    }
+
+    // 1. Restore Pages
+    this.dashboardPages = data.pages.map((p: any) => ({
+      id: p.id,
+      name: p.name,
+      order: p.order
+    }));
+
+    // 2. Restore Canvas Settings
+    if (data.canvasSettings) {
+      this.whiteboardAspectRatio = data.canvasSettings.aspectRatio || '16:9';
+      this.whiteboardBgColor = data.canvasSettings.bgColor || '#ffffff';
+      this.whiteboardWallpaperColor = data.canvasSettings.wallpaperColor || '#f3f4f6';
+      if (data.canvasSettings.snapToGrid !== undefined) this.whiteboardSnapToGrid = data.canvasSettings.snapToGrid;
+      if (data.canvasSettings.showGrid !== undefined) this.whiteboardShowGrid = data.canvasSettings.showGrid;
+    }
+
+    // 3. Restore Widgets & Layouts
+    const allWidgets: Report[] = [];
+    this.widgetCanvasState.clear();
+
+    data.pages.forEach((p: any) => {
+      (p.widgets || []).forEach((w: any) => {
+        w.pageId = p.id;
+        if (w.layout) {
+          this.widgetCanvasState.set(w.id, w.layout);
+        }
+        allWidgets.push(w);
+      });
+    });
+
+    this.savedReports = allWidgets;
+    this.activePageId = data.metadata?.activePageId || this.dashboardPages[0]?.id || 'page-1';
+
+    // 4. Restore Cached Query Results if present (Instant visual loading)
+    if (data.cachedData) {
+      Object.keys(data.cachedData).forEach(key => {
+        this.widgetDataMap.set(key, data.cachedData[key]);
+      });
+    }
+
+    // 5. If connected to a database, refresh live data
+    if (this.selectedConnection && this.selectedDatabase) {
+      this.savedReports.forEach(r => this.refreshWidgetData(r));
+    }
+
+    this.saveDashboardPagesToStorage();
+    this.dashboardIsModified = false;
+    this.saveSuccessMessage = `✓ Successfully loaded "${this.dashboardFileName}" (${this.dashboardPages.length} Pages, ${this.savedReports.length} Visuals)`;
+    setTimeout(() => this.saveSuccessMessage = null, 4000);
+  }
+
+  exportDashboardToJson(): void {
+    this.closeDashboardFileMenu();
+    const payload = this.buildDashboardPayload();
+    const jsonStr = JSON.stringify(payload, null, 2);
+    const blob = new Blob([jsonStr], { type: 'application/json;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const fileName = `${this.dashboardFileName || 'Dashboard'}.json`;
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    this.saveSuccessMessage = `✓ Exported raw JSON metadata`;
+    setTimeout(() => this.saveSuccessMessage = null, 4000);
+  }
+
+  exportDashboardToHtml(): void {
+    this.closeDashboardFileMenu();
+    const payload = this.buildDashboardPayload();
+    const pages = payload.pages || [];
+    const title = this.dashboardFileName || 'Analytics_Dashboard';
+
+    const tabsHtml = pages.map((p: any, idx: number) => `
+      <button class="tab-btn ${idx === 0 ? 'active' : ''}" onclick="showPage('${p.id}', this)">
+        📄 ${p.name}
+      </button>
+    `).join('\n');
+
+    const pagesHtml = pages.map((p: any, idx: number) => {
+      const widgetsHtml = (p.widgets || []).map((w: any) => {
+        const queryRes = payload.cachedData?.[w.id];
+        let visualContent = '';
+
+        if (w.widgetType === 'KpiVisual') {
+          const totalVal = (queryRes?.rows || []).reduce((acc: number, r: any) => acc + (Number(r[w.measureColumn || 'Value'] || 0) || 0), 0);
+          visualContent = `
+            <div style="text-align: center; padding: 25px 10px;">
+              <div style="font-size: 2.2rem; font-weight: 800; color: #008272;">${totalVal.toLocaleString()}</div>
+              <div style="font-size: 0.85rem; color: #64748b; margin-top: 4px;">${w.measureColumn || 'Metric'} (Total Sum)</div>
+              <div style="display: inline-block; margin-top: 8px; padding: 2px 8px; background: #ecfdf5; color: #059669; border-radius: 12px; font-size: 0.75rem; font-weight: 600;">✓ Healthy Target</div>
+            </div>
+          `;
+        } else if (queryRes && queryRes.rows && queryRes.rows.length > 0) {
+          const rows = queryRes.rows.slice(0, 10);
+          const maxVal = Math.max(...rows.map((r: any) => Number(r[w.measureColumn || 'Value'] || r['Value'] || 1)), 1);
+
+          if (w.widgetType === 'Table') {
+            const ths = (queryRes.columns || []).map((c: any) => `<th style="padding: 6px 10px; border-bottom: 2px solid #e2e8f0; font-size: 0.75rem; text-align: left; background: #f8fafc;">${c.columnName || c}</th>`).join('');
+            const trs = rows.map((r: any) => {
+              const tds = (queryRes.columns || []).map((c: any) => `<td style="padding: 6px 10px; border-bottom: 1px solid #f1f5f9; font-size: 0.75rem;">${r[c.columnName || c] ?? ''}</td>`).join('');
+              return `<tr>${tds}</tr>`;
+            }).join('');
+            visualContent = `
+              <div style="max-height: 220px; overflow-y: auto;">
+                <table style="width: 100%; border-collapse: collapse;">
+                  <thead><tr>${ths}</tr></thead>
+                  <tbody>${trs}</tbody>
+                </table>
+              </div>
+            `;
+          } else {
+            const bars = rows.map((r: any, rIdx: number) => {
+              const cat = r[w.categoryColumn || 'Category'] || `Item ${rIdx + 1}`;
+              const val = Number(r[w.measureColumn || 'Value'] || 0);
+              const pct = Math.max(5, Math.min(100, Math.round((val / maxVal) * 100)));
+              const colors = ['#008272', '#0284c7', '#6366f1', '#8b5cf6', '#ec4899', '#f59e0b', '#10b981'];
+              const color = colors[rIdx % colors.length];
+              return `
+                <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 8px;">
+                  <span style="width: 90px; font-size: 0.72rem; color: #475569; text-overflow: ellipsis; overflow: hidden; white-space: nowrap;" title="${cat}">${cat}</span>
+                  <div style="flex: 1; background: #f1f5f9; height: 16px; border-radius: 3px; overflow: hidden;">
+                    <div style="width: ${pct}%; background: ${color}; height: 100%; border-radius: 3px;"></div>
+                  </div>
+                  <span style="font-size: 0.72rem; font-weight: 700; color: #1e293b; width: 60px; text-align: right;">${val.toLocaleString()}</span>
+                </div>
+              `;
+            }).join('');
+            visualContent = `<div style="padding: 10px 0;">${bars}</div>`;
+          }
+        } else {
+          visualContent = `
+            <div style="text-align: center; padding: 40px 10px; color: #94a3b8; font-size: 0.8rem;">
+              <span>📊 ${w.widgetType} Ready</span>
+              <div style="font-size: 0.7rem; margin-top: 4px;">Connect database in DBMSOnline to refresh live records</div>
+            </div>
+          `;
+        }
+
+        return `
+          <div class="visual-card" style="background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px; box-shadow: 0 2px 4px rgba(0,0,0,0.04); display: flex; flex-direction: column;">
+            <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #f1f5f9; padding-bottom: 8px; margin-bottom: 8px;">
+              <h3 style="margin: 0; font-size: 0.85rem; font-weight: 700; color: #1e293b;">${w.title}</h3>
+              <span style="font-size: 0.7rem; background: #f1f5f9; color: #64748b; padding: 2px 6px; border-radius: 4px;">${w.widgetType}</span>
+            </div>
+            <div style="flex: 1;">
+              ${visualContent}
+            </div>
+          </div>
+        `;
+      }).join('\n');
+
+      return `
+        <div id="${p.id}" class="page-view" style="display: ${idx === 0 ? 'grid' : 'none'}; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 16px; padding: 16px;">
+          ${widgetsHtml || '<div style="grid-column: 1/-1; text-align: center; color: #94a3b8; padding: 60px;">No visuals on this page</div>'}
+        </div>
+      `;
+    }).join('\n');
+
+    const htmlDoc = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>${title} - DBMSOnline Studio Export</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, sans-serif; }
+    body { background: #f3f4f6; color: #1e293b; min-height: 100vh; display: flex; flex-direction: column; }
+    .header { background: #ffffff; border-bottom: 1px solid #e2e8f0; padding: 12px 24px; display: flex; align-items: center; justify-content: space-between; }
+    .header-title { display: flex; align-items: center; gap: 10px; }
+    .badge-pbi { background: #fef08a; color: #854d0e; font-weight: 700; font-size: 0.75rem; padding: 2px 8px; border-radius: 4px; }
+    .tabs-bar { background: #ffffff; border-bottom: 1px solid #e2e8f0; padding: 0 24px; display: flex; gap: 8px; overflow-x: auto; }
+    .tab-btn { background: none; border: none; padding: 10px 16px; font-size: 0.85rem; font-weight: 600; color: #64748b; cursor: pointer; border-bottom: 3px solid transparent; transition: all 0.2s; white-space: nowrap; }
+    .tab-btn:hover { color: #008272; }
+    .tab-btn.active { color: #008272; border-bottom: 3px solid #008272; font-weight: 700; }
+    .content-area { flex: 1; max-width: 1600px; margin: 0 auto; width: 100%; }
+    .btn-action { background: #008272; color: #ffffff; border: none; padding: 6px 14px; border-radius: 4px; font-size: 0.8rem; font-weight: 600; cursor: pointer; }
+    .btn-action:hover { background: #006b5d; }
+    @media print {
+      .header button, .tabs-bar { display: none !important; }
+      .page-view { display: grid !important; page-break-after: always; }
+      body { background: #ffffff; }
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div class="header-title">
+      <span class="badge-pbi">Power BI</span>
+      <h1 style="font-size: 1.1rem; font-weight: 700;">${title}</h1>
+      <span style="font-size: 0.75rem; color: #94a3b8;">Exported from DBMSOnline Studio • ${new Date().toLocaleDateString()}</span>
+    </div>
+    <div style="display: flex; gap: 8px;">
+      <button class="btn-action" onclick="window.print()">🖨️ Print / Save PDF</button>
+    </div>
+  </div>
+
+  <div class="tabs-bar">
+    ${tabsHtml}
+  </div>
+
+  <div class="content-area">
+    ${pagesHtml}
+  </div>
+
+  <footer style="text-align: center; padding: 16px; font-size: 0.75rem; color: #94a3b8; border-top: 1px solid #e2e8f0; background: #ffffff; margin-top: auto;">
+    ⚡ Generated by DBMSOnline Studio • 100% Online Visual Analytics Engine
+  </footer>
+
+  <script>
+    function showPage(pageId, btn) {
+      document.querySelectorAll('.page-view').forEach(p => p.style.display = 'none');
+      const target = document.getElementById(pageId);
+      if (target) target.style.display = 'grid';
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+      if (btn) btn.classList.add('active');
+    }
+  </script>
+</body>
+</html>`;
+
+    const blob = new Blob([htmlDoc], { type: 'text/html;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${this.dashboardFileName || 'Dashboard'}_Standalone.html`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+
+    this.saveSuccessMessage = `✓ Exported standalone HTML viewer "${a.download}"`;
+    setTimeout(() => this.saveSuccessMessage = null, 4000);
+  }
+
+  printDashboard(): void {
+    this.closeDashboardFileMenu();
+    window.print();
+  }
 
   addNewPage(): void {
     const newNum = this.dashboardPages.length + 1;
@@ -3573,6 +4078,7 @@ export class AppComponent implements OnInit {
     try {
       localStorage.setItem('powerbi_dashboard_pages', JSON.stringify(this.dashboardPages));
       localStorage.setItem('powerbi_active_page_id', this.activePageId);
+      localStorage.setItem('powerbi_dashboard_filename', this.dashboardFileName);
     } catch {}
   }
 
@@ -3580,6 +4086,10 @@ export class AppComponent implements OnInit {
     try {
       const pagesJson = localStorage.getItem('powerbi_dashboard_pages');
       const activeId = localStorage.getItem('powerbi_active_page_id');
+      const savedName = localStorage.getItem('powerbi_dashboard_filename');
+      if (savedName) {
+        this.dashboardFileName = savedName;
+      }
       if (pagesJson) {
         this.dashboardPages = JSON.parse(pagesJson);
       }

@@ -815,3 +815,9 @@ app-root {
   background-color: #ea580c;
   color: #ffffff;
 }
+
+/* Dashboard Draw.io Style File Dropdown */
+.dropdown-item-hover:hover {
+  background-color: #f1f5f9 !important;
+  color: #008272 !important;
+}
