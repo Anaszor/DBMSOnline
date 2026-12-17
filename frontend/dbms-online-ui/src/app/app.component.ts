@@ -1,8 +1,12 @@
 import { Component, OnInit, HostListener, ChangeDetectorRef } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
+import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
 import html2canvas from 'html2canvas';
 import { ApiService } from './services/api.service';
+import { IconComponent } from './components/icon/icon.component';
+import { AppSelectComponent, SelectOption } from './components/select/select.component';
+import { CustomSelectDirective } from './directives/custom-select.directive';
 import {
   ConnectionRequest,
   ConnectionResponse,
@@ -42,17 +46,51 @@ import {
 @Component({
   selector: 'app-root',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, IconComponent, AppSelectComponent, CustomSelectDirective],
   templateUrl: './app.component.html',
   styleUrls: ['./app.component.css']
 })
 export class AppComponent implements OnInit {
   title = 'DBMSOnline Studio';
 
+  // Custom dropdown option lists for <app-select>
+  readonly dbProviderOptions: SelectOption[] = [
+    { label: 'SQLite', value: DatabaseType.Sqlite },
+    { label: 'Microsoft SQL Server', value: DatabaseType.SqlServer },
+    { label: 'PostgreSQL', value: DatabaseType.PostgreSql },
+    { label: 'MySQL / MariaDB', value: DatabaseType.MySql },
+    { label: 'MongoDB', value: DatabaseType.MongoDb },
+    { label: 'Oracle Database', value: DatabaseType.Oracle }
+  ];
+
+  readonly authTypeOptions: SelectOption[] = [
+    { label: 'User and password', value: AuthType.BasicPassword },
+    { label: 'Windows integrated auth', value: AuthType.WindowsAuth },
+    { label: 'Connection string', value: AuthType.ConnectionString }
+  ];
+
+  get databaseSelectOptions(): SelectOption[] {
+    return (this.databases || []).map((db) => ({
+      label: this.getShortDbName(db),
+      value: db
+    }));
+  }
+
+  onDatabaseSelectValue(val: string): void {
+    this.selectedDatabase = val;
+    this.onDatabaseChange();
+  }
+
+  onDbProviderSelectValue(val: DatabaseType): void {
+    this.connForm.databaseType = val;
+    this.onDbTypeChange();
+  }
+
   // Enum references for Template
   DatabaseType = DatabaseType;
   AuthType = AuthType;
   QueryRiskLevel = QueryRiskLevel;
+  UserRole = UserRole;
 
   // Connections State
   connections: ConnectionResponse[] = [];
@@ -92,6 +130,107 @@ export class AppComponent implements OnInit {
       icon
     };
     try { this.cdr.detectChanges(); } catch (e) {}
+  }
+
+  // Custom Confirm & Prompt Dialog State (replaces native browser confirm/prompt)
+  confirmDialog: {
+    show: boolean;
+    title: string;
+    message: string;
+    confirmLabel: string;
+    cancelLabel: string;
+    tone: 'danger' | 'warning' | 'default';
+    onConfirm: () => void;
+  } | null = null;
+
+  promptDialog: {
+    show: boolean;
+    title: string;
+    message: string;
+    label: string;
+    value: string;
+    placeholder: string;
+    confirmLabel: string;
+    onConfirm: (val: string) => void;
+  } | null = null;
+
+  openConfirmDialog(opts: {
+    title: string;
+    message: string;
+    confirmLabel?: string;
+    cancelLabel?: string;
+    tone?: 'danger' | 'warning' | 'default';
+    onConfirm: () => void;
+  }): void {
+    this.confirmDialog = {
+      show: true,
+      title: opts.title,
+      message: opts.message,
+      confirmLabel: opts.confirmLabel || 'Confirm',
+      cancelLabel: opts.cancelLabel || 'Cancel',
+      tone: opts.tone || 'default',
+      onConfirm: opts.onConfirm
+    };
+    try { this.cdr.detectChanges(); } catch (e) {}
+  }
+
+  cancelConfirmDialog(): void {
+    this.confirmDialog = null;
+    try { this.cdr.detectChanges(); } catch (e) {}
+  }
+
+  acceptConfirmDialog(): void {
+    const fn = this.confirmDialog?.onConfirm;
+    this.confirmDialog = null;
+    try { this.cdr.detectChanges(); } catch (e) {}
+    if (fn) fn();
+  }
+
+  openPromptDialog(opts: {
+    title: string;
+    message: string;
+    label: string;
+    initialValue?: string;
+    placeholder?: string;
+    confirmLabel?: string;
+    onConfirm: (val: string) => void;
+  }): void {
+    this.promptDialog = {
+      show: true,
+      title: opts.title,
+      message: opts.message,
+      label: opts.label,
+      value: opts.initialValue || '',
+      placeholder: opts.placeholder || '',
+      confirmLabel: opts.confirmLabel || 'Save',
+      onConfirm: opts.onConfirm
+    };
+    try { this.cdr.detectChanges(); } catch (e) {}
+  }
+
+  cancelPromptDialog(): void {
+    this.promptDialog = null;
+    try { this.cdr.detectChanges(); } catch (e) {}
+  }
+
+  acceptPromptDialog(): void {
+    if (!this.promptDialog) return;
+    const val = this.promptDialog.value;
+    const fn = this.promptDialog.onConfirm;
+    this.promptDialog = null;
+    try { this.cdr.detectChanges(); } catch (e) {}
+    if (fn) fn(val);
+  }
+
+  @HostListener('document:keydown.escape')
+  onEscapeCloseDialogs(): void {
+    if (this.confirmDialog?.show) {
+      this.cancelConfirmDialog();
+    } else if (this.promptDialog?.show) {
+      this.cancelPromptDialog();
+    } else if (this.notificationModal?.show) {
+      this.closePopupNotification();
+    }
   }
 
   closePopupNotification(): void {
@@ -393,36 +532,51 @@ export class AppComponent implements OnInit {
 
   renameTablePrompt(table: TableSchema): void {
     this.closeContextMenu();
-    const newName = prompt(`Enter new name for table '${table.tableName}':`, table.tableName);
-    if (!newName || newName.trim() === '' || newName === table.tableName) return;
+    this.openPromptDialog({
+      title: 'Rename table',
+      message: `Enter a new name for table "${table.tableName}".`,
+      label: 'New table name',
+      initialValue: table.tableName,
+      placeholder: table.tableName,
+      confirmLabel: 'Rename table',
+      onConfirm: (newName: string) => {
+        if (!newName || newName.trim() === '' || newName.trim() === table.tableName) return;
 
-    const dbType = Number(this.selectedConnection?.databaseType);
-    let renameSql = '';
-    if (dbType === DatabaseType.SqlServer) {
-      renameSql = `EXEC sp_rename '${table.tableName}', '${newName.trim()}';`;
-    } else if (dbType === DatabaseType.Sqlite || dbType === DatabaseType.PostgreSql) {
-      renameSql = `ALTER TABLE "${table.tableName}" RENAME TO "${newName.trim()}";`;
-    } else if (dbType === DatabaseType.MySql) {
-      renameSql = `RENAME TABLE \`${table.tableName}\` TO \`${newName.trim()}\`;`;
-    } else {
-      renameSql = `ALTER TABLE ${table.tableName} RENAME TO ${newName.trim()};`;
-    }
+        const dbType = Number(this.selectedConnection?.databaseType);
+        let renameSql = '';
+        if (dbType === DatabaseType.SqlServer) {
+          renameSql = `EXEC sp_rename '${table.tableName}', '${newName.trim()}';`;
+        } else if (dbType === DatabaseType.Sqlite || dbType === DatabaseType.PostgreSql) {
+          renameSql = `ALTER TABLE "${table.tableName}" RENAME TO "${newName.trim()}";`;
+        } else if (dbType === DatabaseType.MySql) {
+          renameSql = `RENAME TABLE \`${table.tableName}\` TO \`${newName.trim()}\`;`;
+        } else {
+          renameSql = `ALTER TABLE ${table.tableName} RENAME TO ${newName.trim()};`;
+        }
 
-    this.queryText = renameSql;
-    this.activeTab = 'query';
-    this.runQuery();
+        this.queryText = renameSql;
+        this.activeTab = 'query';
+        this.runQuery();
+      }
+    });
   }
 
   deleteTablePrompt(table: TableSchema): void {
     this.closeContextMenu();
-    if (!confirm(`Are you sure you want to DROP table '${table.tableName}'? This action cannot be undone.`)) return;
-
-    const dbType = Number(this.selectedConnection?.databaseType);
-    const isSqlServer = dbType === DatabaseType.SqlServer;
-    const q = isSqlServer ? (s: string) => `[${s}]` : (s: string) => `"${s}"`;
-    this.queryText = `DROP TABLE ${q(table.tableName)};`;
-    this.activeTab = 'query';
-    this.runQuery();
+    this.openConfirmDialog({
+      title: 'Drop table',
+      message: `Drop table "${table.tableName}"? This permanently removes the table and its rows and cannot be undone.`,
+      confirmLabel: 'Drop table',
+      tone: 'danger',
+      onConfirm: () => {
+        const dbType = Number(this.selectedConnection?.databaseType);
+        const isSqlServer = dbType === DatabaseType.SqlServer;
+        const q = isSqlServer ? (s: string) => `[${s}]` : (s: string) => `"${s}"`;
+        this.queryText = `DROP TABLE ${q(table.tableName)};`;
+        this.activeTab = 'query';
+        this.runQuery();
+      }
+    });
   }
 
   // Connection Form State
@@ -617,7 +771,100 @@ export class AppComponent implements OnInit {
     'SET', 'VALUES', 'ASC', 'DESC'
   ];
 
-  constructor(private apiService: ApiService, private cdr: ChangeDetectorRef) {}
+  constructor(
+    private apiService: ApiService,
+    private cdr: ChangeDetectorRef,
+    private sanitizer: DomSanitizer
+  ) {}
+
+  // Live SQL Syntax Highlighter (single-pass XSS-safe tokenizer)
+  private lastSqlHighlightInput = '';
+  private lastSqlHighlightOutput: SafeHtml = '';
+
+  highlightSql(sql: string | null | undefined): SafeHtml {
+    const raw = sql || '';
+    if (raw === this.lastSqlHighlightInput && this.lastSqlHighlightOutput) {
+      return this.lastSqlHighlightOutput;
+    }
+    const html = this.buildHighlightedSqlHtml(raw);
+    const safe = this.sanitizer.bypassSecurityTrustHtml(html);
+    this.lastSqlHighlightInput = raw;
+    this.lastSqlHighlightOutput = safe;
+    return safe;
+  }
+
+  highlightSqlSnippet(sql: string | null | undefined): SafeHtml {
+    return this.sanitizer.bypassSecurityTrustHtml(this.buildHighlightedSqlHtml(sql || ''));
+  }
+
+  private escapeHtml(str: string): string {
+    return str
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  }
+
+  private buildHighlightedSqlHtml(sql: string): string {
+    const tokenPattern =
+      /(--[^\n]*|\/\*[\s\S]*?\*\/|'(?:''|[^'])*'|"(?:""|[^"])*"|`[^`]*`|\[[^\]]+\]|\b(?:SELECT|FROM|WHERE|INSERT|INTO|VALUES|UPDATE|SET|DELETE|CREATE|ALTER|DROP|TABLE|VIEW|INDEX|DATABASE|SCHEMA|JOIN|INNER|LEFT|RIGHT|FULL|OUTER|CROSS|ON|AS|AND|OR|NOT|IN|IS|NULL|LIKE|ILIKE|BETWEEN|EXISTS|CASE|WHEN|THEN|ELSE|END|GROUP|BY|ORDER|ASC|DESC|HAVING|LIMIT|OFFSET|TOP|DISTINCT|UNION|ALL|EXEC|EXECUTE|DECLARE|BEGIN|COMMIT|ROLLBACK|PRIMARY|KEY|FOREIGN|REFERENCES|CONSTRAINT|DEFAULT|CHECK|UNIQUE|CASCADE|RENAME|TO|ADD|COLUMN|WITH|RETURNING|EXPLAIN|ANALYZE|PRAGMA|USE|GO|TRUE|FALSE)\b|\b(?:COUNT|SUM|AVG|MIN|MAX|COALESCE|NULLIF|CAST|CONVERT|LOWER|UPPER|TRIM|LTRIM|RTRIM|SUBSTRING|SUBSTR|LENGTH|LEN|ROUND|FLOOR|CEIL|ABS|NOW|GETDATE|CURRENT_TIMESTAMP|DATE|YEAR|MONTH|DAY|CONCAT|REPLACE|IFNULL|NVL)\b(?=\s*\()|\b\d+(?:\.\d+)?\b|[=<>!]+|[*;,()])/gi;
+
+    const keywords = new Set([
+      'SELECT','FROM','WHERE','INSERT','INTO','VALUES','UPDATE','SET','DELETE','CREATE','ALTER','DROP',
+      'TABLE','VIEW','INDEX','DATABASE','SCHEMA','JOIN','INNER','LEFT','RIGHT','FULL','OUTER','CROSS',
+      'ON','AS','AND','OR','NOT','IN','IS','NULL','LIKE','ILIKE','BETWEEN','EXISTS','CASE','WHEN','THEN',
+      'ELSE','END','GROUP','BY','ORDER','ASC','DESC','HAVING','LIMIT','OFFSET','TOP','DISTINCT','UNION',
+      'ALL','EXEC','EXECUTE','DECLARE','BEGIN','COMMIT','ROLLBACK','PRIMARY','KEY','FOREIGN','REFERENCES',
+      'CONSTRAINT','DEFAULT','CHECK','UNIQUE','CASCADE','RENAME','TO','ADD','COLUMN','WITH','RETURNING',
+      'EXPLAIN','ANALYZE','PRAGMA','USE','GO','TRUE','FALSE'
+    ]);
+
+    let result = '';
+    let lastIndex = 0;
+    let m: RegExpExecArray | null;
+
+    while ((m = tokenPattern.exec(sql)) !== null) {
+      if (m.index > lastIndex) {
+        result += this.escapeHtml(sql.slice(lastIndex, m.index));
+      }
+      const match = m[0];
+      const safe = this.escapeHtml(match);
+      let cls = 'sql-tok-fn';
+      if (match.startsWith('--') || match.startsWith('/*')) {
+        cls = 'sql-tok-comment';
+      } else if (match.startsWith("'")) {
+        cls = 'sql-tok-string';
+      } else if (match.startsWith('"') || match.startsWith('`') || match.startsWith('[')) {
+        cls = 'sql-tok-ident';
+      } else if (/^\d/.test(match)) {
+        cls = 'sql-tok-number';
+      } else if (/^[=<>!*;,()]+$/.test(match)) {
+        cls = 'sql-tok-op';
+      } else if (keywords.has(match.toUpperCase())) {
+        cls = 'sql-tok-kw';
+      }
+      result += `<span class="${cls}">${safe}</span>`;
+      lastIndex = tokenPattern.lastIndex;
+    }
+
+    if (lastIndex < sql.length) {
+      result += this.escapeHtml(sql.slice(lastIndex));
+    }
+
+    return result + '\n';
+  }
+
+  getSqlLineNumbers(): number[] {
+    const count = Math.max(8, (this.queryText || '').split('\n').length);
+    return Array.from({ length: count }, (_, i) => i + 1);
+  }
+
+  syncSqlScroll(textarea: HTMLTextAreaElement, highlightEl: HTMLElement, gutterEl?: HTMLElement): void {
+    highlightEl.scrollTop = textarea.scrollTop;
+    highlightEl.scrollLeft = textarea.scrollLeft;
+    if (gutterEl) {
+      gutterEl.scrollTop = textarea.scrollTop;
+    }
+  }
 
   ngOnInit(): void {
     (window as any).app = this;
@@ -686,7 +933,7 @@ export class AppComponent implements OnInit {
         this.showCreateTenantModal = false;
         this.loadAdminData();
       },
-      error: (err) => alert('Error creating organization: ' + (err.error?.detail || err.message))
+      error: (err) => this.showPopupNotification('Failed to create organization', err.error?.detail || err.message, 'danger')
     });
   }
 
@@ -707,7 +954,7 @@ export class AppComponent implements OnInit {
         this.showInviteUserModal = false;
         this.loadAdminData();
       },
-      error: (err) => alert('Error creating user: ' + (err.error?.detail || err.message))
+      error: (err) => this.showPopupNotification('Failed to create user', err.error?.detail || err.message, 'danger')
     });
   }
 
@@ -1322,18 +1569,27 @@ export class AppComponent implements OnInit {
         // Auto-select newly saved connection profile and database
         this.loadConnections(res.id, res.databaseName);
       },
-      error: (err) => alert('Error saving connection: ' + (err.error?.detail || err.message))
+      error: (err) => this.showPopupNotification('Failed to save connection', err.error?.detail || err.message, 'danger')
     });
   }
 
   deleteConnection(id: string, event: Event): void {
     event.stopPropagation();
-    if (!confirm('Are you sure you want to delete this saved connection profile?')) return;
-    this.apiService.deleteConnection(id).subscribe({
-      next: () => {
-        const isCurrent = this.selectedConnection?.id === id;
-        if (isCurrent) this.selectedConnection = null;
-        this.loadConnections();
+    const target = this.connections.find(c => c.id === id);
+    this.openConfirmDialog({
+      title: 'Delete connection',
+      message: `Delete saved connection "${target?.name || 'profile'}"? Your database itself is not affected.`,
+      confirmLabel: 'Delete connection',
+      tone: 'danger',
+      onConfirm: () => {
+        this.apiService.deleteConnection(id).subscribe({
+          next: () => {
+            const isCurrent = this.selectedConnection?.id === id;
+            if (isCurrent) this.selectedConnection = null;
+            this.loadConnections();
+          },
+          error: (err) => this.showPopupNotification('Failed to delete connection', err.error?.detail || err.message, 'danger')
+        });
       }
     });
   }
@@ -1498,7 +1754,7 @@ export class AppComponent implements OnInit {
       },
       error: (err) => {
         this.isLoadingData = false;
-        alert('Failed to load table data: ' + (err.error?.detail || err.message));
+        this.showPopupNotification('Failed to load table data', err.error?.detail || err.message, 'danger');
       }
     });
   }
@@ -1549,7 +1805,7 @@ export class AppComponent implements OnInit {
           this.showRowModal = false;
           this.loadTableData();
         },
-        error: (err) => alert('Insert failed: ' + (err.error?.detail || err.message))
+        error: (err) => this.showPopupNotification('Insert failed', err.error?.detail || err.message, 'danger')
       });
     } else {
       this.apiService.updateRow({
@@ -1563,33 +1819,41 @@ export class AppComponent implements OnInit {
           this.showRowModal = false;
           this.loadTableData();
         },
-        error: (err) => alert('Update failed: ' + (err.error?.detail || err.message))
+        error: (err) => this.showPopupNotification('Update failed', err.error?.detail || err.message, 'danger')
       });
     }
   }
 
   deleteRow(row: Record<string, any>): void {
-    if (!confirm('Are you sure you want to delete this row?')) return;
     if (!this.selectedConnection || !this.selectedTable) return;
+    this.openConfirmDialog({
+      title: 'Delete row',
+      message: `Delete this record from "${this.selectedTable}"? This action cannot be undone.`,
+      confirmLabel: 'Delete row',
+      tone: 'danger',
+      onConfirm: () => {
+        if (!this.selectedConnection || !this.selectedTable) return;
 
-    const pk: Record<string, any> = {};
-    const pkCols = this.columns.filter(c => c.isPrimaryKey);
-    if (pkCols.length > 0) {
-      pkCols.forEach(c => pk[c.columnName] = row[c.columnName]);
-    } else {
-      const firstCol = this.columns[0]?.columnName || 'id';
-      pk[firstCol] = row[firstCol];
-    }
+        const pk: Record<string, any> = {};
+        const pkCols = this.columns.filter(c => c.isPrimaryKey);
+        if (pkCols.length > 0) {
+          pkCols.forEach(c => pk[c.columnName] = row[c.columnName]);
+        } else {
+          const firstCol = this.columns[0]?.columnName || 'id';
+          pk[firstCol] = row[firstCol];
+        }
 
-    this.apiService.deleteRow({
-      connectionId: this.selectedConnection.id,
-      databaseName: this.selectedDatabase,
-      tableName: this.selectedTable,
-      primaryKey: pk,
-      data: {}
-    }).subscribe({
-      next: () => this.loadTableData(),
-      error: (err) => alert('Delete failed: ' + (err.error?.detail || err.message))
+        this.apiService.deleteRow({
+          connectionId: this.selectedConnection.id,
+          databaseName: this.selectedDatabase,
+          tableName: this.selectedTable,
+          primaryKey: pk,
+          data: {}
+        }).subscribe({
+          next: () => this.loadTableData(),
+          error: (err) => this.showPopupNotification('Delete failed', err.error?.detail || err.message, 'danger')
+        });
+      }
     });
   }
 
@@ -1897,7 +2161,7 @@ export class AppComponent implements OnInit {
 
   saveAddRelation(): void {
     if (!this.newRelationForm.fkTable || !this.newRelationForm.fkColumn || !this.newRelationForm.pkTable || !this.newRelationForm.pkColumn) {
-      alert('Please select valid tables and columns for Foreign Key and Primary Key.');
+      this.showPopupNotification('Missing selection', 'Select valid tables and columns for both the foreign key and primary key.', 'warning');
       return;
     }
 
@@ -1932,23 +2196,27 @@ export class AppComponent implements OnInit {
     if (index < 0 || index >= this.tableRelations.length) return;
 
     const rel = this.tableRelations[index];
-    if (!confirm(`Are you sure you want to delete the relationship between ${rel.fkTable}.${rel.fkColumn} and ${rel.pkTable}.${rel.pkColumn}?`)) {
-      return;
-    }
+    this.openConfirmDialog({
+      title: 'Delete relationship',
+      message: `Remove foreign key relationship ${rel.fkTable}.${rel.fkColumn} → ${rel.pkTable}.${rel.pkColumn}?`,
+      confirmLabel: 'Delete relationship',
+      tone: 'danger',
+      onConfirm: () => {
+        const dbType = Number(this.selectedConnection?.databaseType);
+        const isSqlServer = dbType === DatabaseType.SqlServer;
+        const q = isSqlServer ? (s: string) => `[${s}]` : (s: string) => `"${s}"`;
 
-    const dbType = Number(this.selectedConnection?.databaseType);
-    const isSqlServer = dbType === DatabaseType.SqlServer;
-    const q = isSqlServer ? (s: string) => `[${s}]` : (s: string) => `"${s}"`;
+        this.queryText = `-- Drop FK Constraint\nALTER TABLE ${q(rel.fkTable)} DROP CONSTRAINT ${q(rel.constraintName || 'FK_' + rel.fkTable + '_' + rel.pkTable)};`;
 
-    this.queryText = `-- Drop FK Constraint\nALTER TABLE ${q(rel.fkTable)} DROP CONSTRAINT ${q(rel.constraintName || 'FK_' + rel.fkTable + '_' + rel.pkTable)};`;
+        this.tableRelations.splice(index, 1);
+        this.tableRelations = [...this.tableRelations];
+        this.saveCustomRelations();
 
-    this.tableRelations.splice(index, 1);
-    this.tableRelations = [...this.tableRelations];
-    this.saveCustomRelations();
-
-    this.showAddRelationModal = false;
-    this.saveSuccessMessage = `✓ Deleted relationship: ${rel.fkTable}.${rel.fkColumn} ──► ${rel.pkTable}.${rel.pkColumn}`;
-    setTimeout(() => this.saveSuccessMessage = null, 4000);
+        this.showAddRelationModal = false;
+        this.saveSuccessMessage = `Relationship deleted: ${rel.fkTable}.${rel.fkColumn} → ${rel.pkTable}.${rel.pkColumn}`;
+        setTimeout(() => this.saveSuccessMessage = null, 4000);
+      }
+    });
   }
 
   saveCustomRelations(): void {
@@ -3108,20 +3376,29 @@ export class AppComponent implements OnInit {
 
   deleteReportWidget(report: Report, event?: Event): void {
     if (event) event.stopPropagation();
-    if (!confirm(`Are you sure you want to delete report widget '${report.title}'?`)) return;
+    this.openConfirmDialog({
+      title: 'Delete visual',
+      message: `Remove "${report.title || 'this visual'}" from the dashboard canvas?`,
+      confirmLabel: 'Delete visual',
+      tone: 'danger',
+      onConfirm: () => {
+        const isGuid = report.id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(report.id);
+        this.savedReports = this.savedReports.filter(r => r.id !== report.id);
+        this.widgetCanvasState.delete(report.id);
+        this.widgetDataMap.delete(report.id);
+        if (this.selectedWidgetId === report.id) {
+          this.selectedWidgetId = null;
+        }
+        this.saveDashboardPagesToStorage();
 
-    const isGuid = report.id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(report.id);
-    this.savedReports = this.savedReports.filter(r => r.id !== report.id);
-    this.widgetCanvasState.delete(report.id);
-    this.widgetDataMap.delete(report.id);
-    this.saveDashboardPagesToStorage();
-
-    if (isGuid) {
-      this.apiService.deleteReport(report.id).subscribe({
-        next: () => {},
-        error: () => {}
-      });
-    }
+        if (isGuid) {
+          this.apiService.deleteReport(report.id).subscribe({
+            next: () => {},
+            error: () => {}
+          });
+        }
+      }
+    });
   }
 
   loadPresetSampleQuery(preset: string): void {
@@ -3162,57 +3439,57 @@ export class AppComponent implements OnInit {
   // --- POWER BI DESKTOP STUDIO STATE & 40-VISUAL REGISTRY ---
   POWER_BI_VISUAL_REGISTRY = [
     // Row 1 (Bar & Column)
-    { type: 'StackedBarChart', name: 'Stacked bar chart', icon: '📊' },
-    { type: 'StackedColumnChart', name: 'Stacked column chart', icon: '▥' },
-    { type: 'ClusteredBarChart', name: 'Clustered bar chart', icon: '▤' },
-    { type: 'ClusteredColumnChart', name: 'Clustered column chart', icon: '☷' },
-    { type: 'PercentStackedBarChart', name: '100% Stacked bar chart', icon: '▰' },
-    { type: 'PercentStackedColumnChart', name: '100% Stacked column chart', icon: '▱' },
+    { type: 'StackedBarChart', name: 'Stacked bar chart', icon: 'STA' },
+    { type: 'StackedColumnChart', name: 'Stacked column chart', icon: 'STA' },
+    { type: 'ClusteredBarChart', name: 'Clustered bar chart', icon: 'CLU' },
+    { type: 'ClusteredColumnChart', name: 'Clustered column chart', icon: 'CLU' },
+    { type: 'PercentStackedBarChart', name: '100% Stacked bar chart', icon: 'PER' },
+    { type: 'PercentStackedColumnChart', name: '100% Stacked column chart', icon: 'PER' },
 
     // Row 2 (Line & Area & Ribbon & Combo)
-    { type: 'LineChart', name: 'Line chart', icon: '📈' },
-    { type: 'AreaChart', name: 'Area chart', icon: '📉' },
-    { type: 'StackedAreaChart', name: 'Stacked area chart', icon: '⛰️' },
-    { type: 'LineAndStackedColumn', name: 'Line and stacked column chart', icon: '⌁' },
-    { type: 'LineAndClusteredColumn', name: 'Line and clustered column chart', icon: '📊' },
-    { type: 'RibbonChart', name: 'Ribbon chart', icon: '🎗️' },
+    { type: 'LineChart', name: 'Line chart', icon: 'LIN' },
+    { type: 'AreaChart', name: 'Area chart', icon: 'ARE' },
+    { type: 'StackedAreaChart', name: 'Stacked area chart', icon: 'STA' },
+    { type: 'LineAndStackedColumn', name: 'Line and stacked column chart', icon: 'LIN' },
+    { type: 'LineAndClusteredColumn', name: 'Line and clustered column chart', icon: 'LIN' },
+    { type: 'RibbonChart', name: 'Ribbon chart', icon: 'RIB' },
 
     // Row 3 (Category, Funnel, Scatter, Pie, Donut, Treemap)
-    { type: 'WaterfallChart', name: 'Waterfall chart', icon: '🪜' },
-    { type: 'FunnelChart', name: 'Funnel', icon: '🔻' },
-    { type: 'ScatterChart', name: 'Scatter chart', icon: '⁖' },
-    { type: 'PieChart', name: 'Pie chart', icon: '🥧' },
-    { type: 'DonutChart', name: 'Donut chart', icon: '🍩' },
-    { type: 'Treemap', name: 'Treemap', icon: '▣' },
+    { type: 'WaterfallChart', name: 'Waterfall chart', icon: 'WAT' },
+    { type: 'FunnelChart', name: 'Funnel', icon: 'FUN' },
+    { type: 'ScatterChart', name: 'Scatter chart', icon: 'SCA' },
+    { type: 'PieChart', name: 'Pie chart', icon: 'PIE' },
+    { type: 'DonutChart', name: 'Donut chart', icon: 'DON' },
+    { type: 'Treemap', name: 'Treemap', icon: 'TRE' },
 
     // Row 4 (Maps, Gauges, Card)
-    { type: 'BubbleMap', name: 'Map (Bubble)', icon: '🌍' },
-    { type: 'FilledMap', name: 'Filled Map (Choropleth)', icon: '🗺️' },
-    { type: 'ShapeMap', name: 'Shape Map', icon: '📍' },
-    { type: 'AzureMap', name: 'Azure Map', icon: '🗺️' },
-    { type: 'GaugeChart', name: 'Gauge', icon: '⏲️' },
-    { type: 'Card', name: 'Card', icon: '123' },
+    { type: 'BubbleMap', name: 'Map (Bubble)', icon: 'BUB' },
+    { type: 'FilledMap', name: 'Filled Map (Choropleth)', icon: 'FIL' },
+    { type: 'ShapeMap', name: 'Shape Map', icon: 'SHA' },
+    { type: 'AzureMap', name: 'Azure Map', icon: 'AZU' },
+    { type: 'GaugeChart', name: 'Gauge', icon: 'GAU' },
+    { type: 'Card', name: 'Card', icon: 'CAR' },
 
     // Row 5 (Cards, Slicer, Table, Matrix, R)
-    { type: 'MultiRowCard', name: 'Multi-row card', icon: '📑' },
-    { type: 'KpiVisual', name: 'KPI', icon: '⚡' },
-    { type: 'Slicer', name: 'Slicer', icon: '🎛️' },
-    { type: 'Table', name: 'Table', icon: '▦' },
-    { type: 'Matrix', name: 'Matrix', icon: '▦' },
-    { type: 'RScript', name: 'R script visual', icon: 'Ⓡ' },
+    { type: 'MultiRowCard', name: 'Multi-row card', icon: 'MUL' },
+    { type: 'KpiVisual', name: 'KPI', icon: 'KPI' },
+    { type: 'Slicer', name: 'Slicer', icon: 'SLI' },
+    { type: 'Table', name: 'Table', icon: 'TAB' },
+    { type: 'Matrix', name: 'Matrix', icon: 'MAT' },
+    { type: 'RScript', name: 'R script visual', icon: 'RSC' },
 
     // Row 6 (Python, Key Influencers, Tree, Q&A, Narrative, Metrics)
-    { type: 'PythonScript', name: 'Python visual', icon: '🐍' },
-    { type: 'KeyInfluencers', name: 'Key influencers', icon: '🔑' },
-    { type: 'DecompositionTree', name: 'Decomposition tree', icon: '🌳' },
-    { type: 'QAndA', name: 'Q&A visual', icon: '💬' },
-    { type: 'SmartNarrative', name: 'Smart narrative', icon: '📝' },
-    { type: 'Scorecard', name: 'Metrics / Scorecard', icon: '🏆' },
+    { type: 'PythonScript', name: 'Python visual', icon: 'PYT' },
+    { type: 'KeyInfluencers', name: 'Key influencers', icon: 'KEY' },
+    { type: 'DecompositionTree', name: 'Decomposition tree', icon: 'DEC' },
+    { type: 'QAndA', name: 'Q&A visual', icon: 'QAN' },
+    { type: 'SmartNarrative', name: 'Smart narrative', icon: 'SMA' },
+    { type: 'Scorecard', name: 'Metrics / Scorecard', icon: 'SCO' },
 
     // Row 7 & 8 (Paginated Report, AI Visuals, AppSource)
-    { type: 'PaginatedReport', name: 'Paginated report', icon: '📄' },
-    { type: 'PowerBiServiceAiVisuals', name: 'AI Insights & Copilot', icon: '⚡' },
-    { type: 'CustomVisuals', name: 'Get more visuals (...)', icon: '⋯' }
+    { type: 'PaginatedReport', name: 'Paginated report', icon: 'PAG' },
+    { type: 'PowerBiServiceAiVisuals', name: 'AI Insights & Copilot', icon: 'POW' },
+    { type: 'CustomVisuals', name: 'Get more visuals (...)', icon: 'CUS' }
   ];
 
   // --- POWER BI DESKTOP STUDIO FORMAT PAGE STATE ---
@@ -3976,24 +4253,33 @@ export class AppComponent implements OnInit {
 
   newDashboard(): void {
     this.closeDashboardFileMenu();
+    const createFresh = () => {
+      this.dashboardFileName = 'Untitled_Dashboard';
+      this.dashboardFileHandle = null;
+      this.dashboardPages = [
+        { id: 'page-1', name: 'Page 1', order: 1 }
+      ];
+      this.activePageId = 'page-1';
+      this.savedReports = [];
+      this.widgetCanvasState.clear();
+      this.widgetDataMap.clear();
+      this.dashboardIsModified = false;
+      this.saveDashboardPagesToStorage();
+      this.saveSuccessMessage = 'Created empty dashboard canvas';
+      setTimeout(() => this.saveSuccessMessage = null, 4000);
+    };
+
     if (this.dashboardIsModified) {
-      if (!confirm('You have unsaved changes in your dashboard. Would you like to create a new dashboard anyway?')) {
-        return;
-      }
+      this.openConfirmDialog({
+        title: 'Discard unsaved changes',
+        message: 'You have unsaved changes in this dashboard. Create a new empty dashboard anyway?',
+        confirmLabel: 'Create new',
+        tone: 'warning',
+        onConfirm: createFresh
+      });
+      return;
     }
-    this.dashboardFileName = 'Untitled_Dashboard';
-    this.dashboardFileHandle = null;
-    this.dashboardPages = [
-      { id: 'page-1', name: 'Page 1', order: 1 }
-    ];
-    this.activePageId = 'page-1';
-    this.savedReports = [];
-    this.widgetCanvasState.clear();
-    this.widgetDataMap.clear();
-    this.dashboardIsModified = false;
-    this.saveDashboardPagesToStorage();
-    this.saveSuccessMessage = '✓ Created new empty dashboard canvas';
-    setTimeout(() => this.saveSuccessMessage = null, 4000);
+    createFresh();
   }
 
   buildDashboardPayload(): any {
@@ -4175,7 +4461,7 @@ export class AppComponent implements OnInit {
     }
 
     this.dashboardIsModified = false;
-    this.saveSuccessMessage = `✓ Dashboard state & card places saved! (${this.savedReports.length} visuals)`;
+    this.saveSuccessMessage = `Dashboard saved (${this.savedReports.length} visuals)`;
     setTimeout(() => this.saveSuccessMessage = null, 3500);
   }
 
@@ -4238,12 +4524,20 @@ export class AppComponent implements OnInit {
 
   deleteSlot(slotId: string, event?: Event): void {
     if (event) event.stopPropagation();
-    if (!confirm('Are you sure you want to delete this save slot?')) return;
-    this.dashboardSaveSlots = this.dashboardSaveSlots.filter(s => s.id !== slotId);
-    if (this.activeSlotId === slotId) {
-      this.activeSlotId = this.dashboardSaveSlots.length > 0 ? this.dashboardSaveSlots[0].id : null;
-    }
-    this.persistSaveSlots();
+    const slot = this.dashboardSaveSlots.find(s => s.id === slotId);
+    this.openConfirmDialog({
+      title: 'Delete snapshot',
+      message: `Delete saved snapshot "${slot?.title || 'slot'}"? This action cannot be undone.`,
+      confirmLabel: 'Delete snapshot',
+      tone: 'danger',
+      onConfirm: () => {
+        this.dashboardSaveSlots = this.dashboardSaveSlots.filter(s => s.id !== slotId);
+        if (this.activeSlotId === slotId) {
+          this.activeSlotId = this.dashboardSaveSlots.length > 0 ? this.dashboardSaveSlots[0].id : null;
+        }
+        this.persistSaveSlots();
+      }
+    });
   }
 
   exportSlotToDevice(slot: DashboardSaveSlot, event?: Event): void {
@@ -4263,7 +4557,7 @@ export class AppComponent implements OnInit {
     const fileName = `${this.dashboardFileName || 'Dashboard'}.dbdash`;
     this.triggerDeviceDownload(jsonStr, fileName, 'application/json');
     this.dashboardIsModified = false;
-    this.saveSuccessMessage = `✓ Downloaded "${fileName}" to your device!`;
+    this.saveSuccessMessage = `Downloaded "${fileName}"`;
     setTimeout(() => this.saveSuccessMessage = null, 4000);
   }
 
@@ -4292,7 +4586,7 @@ export class AppComponent implements OnInit {
         this.persistSaveSlots();
         this.loadSlot(newSlot);
       } catch (err) {
-        alert('Invalid dashboard file format.');
+        this.showPopupNotification('Invalid dashboard file', 'The selected file is not a valid .dbdash or JSON dashboard.', 'danger');
       }
     };
     reader.readAsText(file);
@@ -4358,7 +4652,7 @@ export class AppComponent implements OnInit {
         this.dashboardFileHandle = null;
         this.loadDashboardData(data, file.name);
       } catch (err) {
-        alert('Failed to parse dashboard file. Please ensure it is a valid .dbdash or .json file.');
+        this.showPopupNotification('Failed to parse file', 'Ensure the file is a valid .dbdash or .json dashboard.', 'danger');
       }
     };
     reader.readAsText(file);
@@ -4367,7 +4661,7 @@ export class AppComponent implements OnInit {
 
   loadDashboardData(data: any, fileName?: string): void {
     if (!data.pages || !Array.isArray(data.pages)) {
-      alert('Invalid dashboard format: Missing pages array.');
+      this.showPopupNotification('Invalid dashboard format', 'The dashboard file is missing its pages array.', 'danger');
       return;
     }
 
@@ -4553,7 +4847,7 @@ export class AppComponent implements OnInit {
       const kpi = this.getWidgetKpiValue(w);
       visualContent = `
         <div style="display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; padding: 12px; text-align: center;">
-          <div style="font-size: 2.2rem; font-weight: 800; color: #008272; line-height: 1;">${kpi.value}</div>
+          <div style="font-size: 2.2rem; font-weight: 800; color: #0e7490; line-height: 1;">${kpi.value}</div>
           <div style="font-size: 0.8rem; color: #64748b; font-weight: 600; margin-top: 6px;">${kpi.category}</div>
           <div style="display: inline-block; margin-top: 8px; padding: 2px 10px; background: #ecfdf5; color: #059669; border-radius: 12px; font-size: 0.72rem; font-weight: 700;">✓ Healthy Target</div>
         </div>
@@ -4607,19 +4901,19 @@ export class AppComponent implements OnInit {
         <div style="display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid #f1f5f9; padding-bottom: 4px; margin-bottom: 4px;">
           <div style="display: flex; align-items: center; gap: 6px; overflow: hidden;">
             <span style="color: #94a3b8; font-size: 0.75rem; user-select: none;">⠿</span>
-            <span style="color: #f59e0b; font-size: 0.75rem;">⚡</span>
+            
             <h3 style="margin: 0; font-size: 0.8rem; font-weight: 700; color: #1e293b; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${w.title}">${w.title}</h3>
           </div>
           <div style="display: flex; align-items: center; gap: 5px; font-size: 0.68rem; color: #64748b;">
-            <span title="Edit" style="cursor: pointer;">✏️</span>
+            <span title="Edit" style="cursor: pointer;">Edit</span>
             <span title="Sort Asc" style="cursor: pointer;">↑</span>
             <span title="Sort Desc" style="cursor: pointer;">↓</span>
             <span title="Multi-Sort" style="cursor: pointer;">↑↓</span>
-            <span title="Filter" style="cursor: pointer;">🔍</span>
+            <span title="Filter" style="cursor: pointer;">Filter</span>
             <span title="Focus Mode" style="cursor: pointer;">⤢</span>
-            <span title="Q&A" style="font-weight: 600; color: #0078d4; cursor: pointer;">💬 Q&A</span>
-            <span title="Copy" style="cursor: pointer;">📋</span>
-            <span title="Delete" style="cursor: pointer;">🗑️</span>
+            <span title="Q&A" style="font-weight: 500; color: #0e7490; cursor: pointer;">Q&A</span>
+            <span title="Copy" style="cursor: pointer;">Copy</span>
+            <span title="Delete" style="cursor: pointer;">Delete</span>
           </div>
         </div>
 
@@ -4645,7 +4939,7 @@ export class AppComponent implements OnInit {
 
     const tabsHtml = pages.map((p: any, idx: number) => `
       <button class="tab-btn ${idx === 0 ? 'active' : ''}" onclick="showPage('${p.id}', this)">
-        📄 ${p.name}
+        ${p.name}
       </button>
     `).join('\n');
 
@@ -4679,13 +4973,13 @@ export class AppComponent implements OnInit {
     .badge-pbi { background: #fef08a; color: #854d0e; font-weight: 700; font-size: 0.75rem; padding: 2px 8px; border-radius: 4px; }
     .tabs-bar { background: #ffffff; border-bottom: 1px solid #e2e8f0; padding: 0 24px; display: flex; gap: 8px; overflow-x: auto; }
     .tab-btn { background: none; border: none; padding: 10px 16px; font-size: 0.85rem; font-weight: 600; color: #64748b; cursor: pointer; border-bottom: 3px solid transparent; transition: all 0.2s; white-space: nowrap; }
-    .tab-btn:hover { color: #008272; }
-    .tab-btn.active { color: #008272; border-bottom: 3px solid #008272; font-weight: 700; }
+    .tab-btn:hover { color: #0e7490; }
+    .tab-btn.active { color: #0e7490; border-bottom: 3px solid #0e7490; font-weight: 700; }
     .content-area { flex: 1; padding: 10px; overflow: auto; }
-    .btn-action { background: #008272; color: #ffffff; border: none; padding: 6px 14px; border-radius: 4px; font-size: 0.8rem; font-weight: 600; cursor: pointer; }
+    .btn-action { background: #0e7490; color: #ffffff; border: none; padding: 6px 14px; border-radius: 4px; font-size: 0.8rem; font-weight: 600; cursor: pointer; }
     .btn-action:hover { background: #006b5d; }
     .btn-toggle { background: #f1f5f9; color: #334155; border: 1px solid #cbd5e1; padding: 6px 12px; border-radius: 4px; font-size: 0.8rem; font-weight: 600; cursor: pointer; }
-    .btn-toggle.active { background: #008272; color: #ffffff; border-color: #008272; }
+    .btn-toggle.active { background: #0e7490; color: #ffffff; border-color: #0e7490; }
 
     /* Responsive Grid Mode override */
     body.mode-grid .canvas-sheet {
@@ -4724,9 +5018,9 @@ export class AppComponent implements OnInit {
       <span style="font-size: 0.75rem; color: #94a3b8;">DBMSOnline Studio Export • ${new Date().toLocaleDateString()}</span>
     </div>
     <div style="display: flex; gap: 8px; align-items: center;">
-      <button id="btnCanvasView" class="btn-toggle active" onclick="setViewMode('canvas')">📐 Canvas View</button>
-      <button id="btnGridView" class="btn-toggle" onclick="setViewMode('grid')">📱 Grid View</button>
-      <button class="btn-action" onclick="window.print()">🖨️ Print / Save PDF</button>
+      <button id="btnCanvasView" class="btn-toggle active" onclick="setViewMode('canvas')">Canvas view</button>
+      <button id="btnGridView" class="btn-toggle" onclick="setViewMode('grid')">Grid view</button>
+      <button class="btn-action" onclick="window.print()">Print or save PDF</button>
     </div>
   </div>
 
@@ -4739,7 +5033,7 @@ export class AppComponent implements OnInit {
   </div>
 
   <footer style="text-align: center; padding: 14px; font-size: 0.75rem; color: #94a3b8; border-top: 1px solid #e2e8f0; background: #ffffff; margin-top: auto;">
-    ⚡ Generated by DBMSOnline Studio • 100% Online Visual Analytics Engine
+    Generated by DBMSOnline Studio
   </footer>
 
   <script>
@@ -4776,7 +5070,7 @@ export class AppComponent implements OnInit {
     this.closeDashboardFileMenu();
     const sheetEl = document.querySelector('.powerbi-canvas-sheet') as HTMLElement;
     if (!sheetEl) {
-      alert('Canvas sheet element not found');
+      this.showPopupNotification('Export unavailable', 'Canvas sheet element is not ready.', 'warning');
       return;
     }
 
@@ -4804,7 +5098,7 @@ export class AppComponent implements OnInit {
       }, 'image/png');
     }).catch(err => {
       console.error('PNG export failed', err);
-      this.saveSuccessMessage = '⚠️ PNG Export failed';
+      this.saveSuccessMessage = 'PNG export failed';
       setTimeout(() => this.saveSuccessMessage = null, 4000);
     });
   }
@@ -5103,15 +5397,22 @@ export class AppComponent implements OnInit {
   }
 
   resetDefaultDashboardVisuals(): void {
-    if (!confirm('Would you like to restore default diverse Power BI visual charts (Bar Chart, Pie Chart, Line Chart, Slicer, KPI)?')) return;
-    const defaultTypes: PowerBiWidgetType[] = ['BarChart', 'PieChart', 'LineChart', 'Slicer', 'KpiVisual', 'Table'];
-    this.savedReports.forEach((rep, idx) => {
-      rep.widgetType = defaultTypes[idx % defaultTypes.length];
-      rep.title = `${rep.widgetType} (${idx + 1})`;
-      this.saveReportWidget(rep);
+    this.openConfirmDialog({
+      title: 'Restore default visuals',
+      message: 'Reset existing visual cards to default chart types (bar, pie, line, slicer, KPI, table)?',
+      confirmLabel: 'Restore defaults',
+      tone: 'warning',
+      onConfirm: () => {
+        const defaultTypes: PowerBiWidgetType[] = ['BarChart', 'PieChart', 'LineChart', 'Slicer', 'KpiVisual', 'Table'];
+        this.savedReports.forEach((rep, idx) => {
+          rep.widgetType = defaultTypes[idx % defaultTypes.length];
+          rep.title = `${rep.widgetType} (${idx + 1})`;
+          this.saveReportWidget(rep);
+        });
+        this.saveSuccessMessage = 'Default visual types restored';
+        setTimeout(() => this.saveSuccessMessage = null, 4000);
+      }
     });
-    this.saveSuccessMessage = '✓ Visual Chart Types Restored!';
-    setTimeout(() => this.saveSuccessMessage = null, 4000);
   }
 
   filtersPaneOpen = true;
@@ -5552,7 +5853,7 @@ export class AppComponent implements OnInit {
     return ['OLP', 'LP', 'DAILY', 'EVENT', 'MONTHLY'];
   }
 
-  normalizeHexColor(color: string | undefined | null, fallback: string = '#008272'): string {
+  normalizeHexColor(color: string | undefined | null, fallback: string = '#0e7490'): string {
     if (!color || typeof color !== 'string') return fallback;
     const trimmed = color.trim();
     if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) return trimmed;
@@ -5638,7 +5939,7 @@ export class AppComponent implements OnInit {
 
   getWidgetSeriesColor(rep: Report | null, category: string, defaultColor: string): string {
     const target = rep || this.selectedWidget;
-    if (!target) return this.normalizeHexColor(defaultColor, '#008272');
+    if (!target) return this.normalizeHexColor(defaultColor, '#0e7490');
     if (target.formatting?.seriesColors) {
       if (target.formatting.seriesColors[category]) {
         return this.normalizeHexColor(target.formatting.seriesColors[category], defaultColor);
@@ -5654,7 +5955,7 @@ export class AppComponent implements OnInit {
     if (target.formatting?.columnColor && (target.widgetType?.includes('Column') || target.widgetType === 'ColumnChart')) {
       return this.normalizeHexColor(target.formatting.columnColor, defaultColor);
     }
-    return this.normalizeHexColor(defaultColor, '#008272');
+    return this.normalizeHexColor(defaultColor, '#0e7490');
   }
 
   updateWidgetSeriesColor(rep: Report | null, category: string, color: string): void {
@@ -6243,7 +6544,7 @@ export class AppComponent implements OnInit {
       }
     }
 
-    // In-card search filter (toggled by 🔍)
+    // In-card search filter (toggled by )
     const searchQuery = (this.widgetSearchQueryMap.get(report.id) || '').trim().toLowerCase();
     if (searchQuery) {
       raw = raw.filter(r => (r.category || '').toLowerCase().includes(searchQuery) || String(r.value).includes(searchQuery));
@@ -6349,7 +6650,7 @@ export class AppComponent implements OnInit {
     }
 
     const max = Math.max(...raw.map(r => Math.abs(r.value)), 1);
-    const colors = ['#04a9f5', '#10b981', '#f4c22b', '#a855f7', '#ec4899', '#3b82f6', '#14b8a6', '#f97316'];
+    const colors = ['#0e7490', '#2563eb', '#0d9488', '#d97706', '#6366f1', '#475569', '#0891b2', '#64748b'];
 
     return raw.map((r, idx) => {
       const defaultColor = colors[idx % colors.length];

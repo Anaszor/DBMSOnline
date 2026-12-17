@@ -1,118 +1,110 @@
-# ⚡ DBMSOnline Studio
+# DBMSOnline Studio
 
-> **Cloud-Native, 100% Online Multi-Engine Database Management & Visual Analytics Platform**  
-> *Connect to any database hosted anywhere in the cloud or on-premise directly from your browser. Engineered with ASP.NET Core 9 (Clean Architecture) and Modern Angular SPA with Real-Time SignalR Streaming.*
+A browser-based multi-engine database workbench and reporting tool built with ASP.NET Core 9 and Angular 19. Connect to PostgreSQL, SQL Server, Oracle, MySQL, MongoDB, or SQLite from any browser without installing desktop clients.
 
-[![Online Platform](https://img.shields.io/badge/Platform-100%25%20Web%20%26%20Cloud--Native-00C7B7?logo=googlechrome&logoColor=white)](https://github.com/Anaszor/DBMSOnline)
-[![.NET 9](https://img.shields.io/badge/.NET-9.0%20%2F%2010.0-512BD4?logo=dotnet&logoColor=white)](https://dotnet.microsoft.com/)
-[![Angular](https://img.shields.io/badge/Angular-18%2B%20%2F%2019-DD0031?logo=angular&logoColor=white)](https://angular.io/)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.x-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
-[![SignalR](https://img.shields.io/badge/SignalR-Real--Time-orange?logo=signalr&logoColor=white)](https://dotnet.microsoft.com/apps/aspnet/signalr)
-[![Security](https://img.shields.io/badge/Encryption-AES--256--GCM-success)](https://en.wikipedia.org/wiki/Galois/Counter_Mode)
-[![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![.NET 9](https://img.shields.io/badge/.NET-9.0%20%2F%2010.0-0e7490)](https://dotnet.microsoft.com/)
+[![Angular](https://img.shields.io/badge/Angular-19-334155)](https://angular.io/)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.x-334155)](https://www.typescriptlang.org/)
+[![SignalR](https://img.shields.io/badge/SignalR-Streaming-475569)](https://dotnet.microsoft.com/apps/aspnet/signalr)
+[![Encryption](https://img.shields.io/badge/Encryption-AES--256--GCM-15803d)](https://en.wikipedia.org/wiki/Galois/Counter_Mode)
+[![License](https://img.shields.io/badge/License-MIT-475569)](LICENSE)
 
-<p align="center">
-  <img src="https://img.shields.io/badge/PostgreSQL-Render%20%7C%20Supabase%20%7C%20AWS%20RDS-336791?logo=postgresql&logoColor=white" alt="PostgreSQL" />
-  <img src="https://img.shields.io/badge/Microsoft%20SQL%20Server-Azure%20SQL%20%7C%20MSSQL-CC292B?logo=microsoftsqlserver&logoColor=white" alt="MSSQL" />
-  <img src="https://img.shields.io/badge/Oracle%20DB-OCI%20%7C%20Autonomous%20%7C%20On--Prem-F80000?logo=oracle&logoColor=white" alt="Oracle" />
-  <img src="https://img.shields.io/badge/MySQL-AWS%20Aurora%20%7C%20Cloud%20SQL-4479A1?logo=mysql&logoColor=white" alt="MySQL" />
-  <img src="https://img.shields.io/badge/MongoDB-Atlas%20Cloud%20Clusters-47A248?logo=mongodb&logoColor=white" alt="MongoDB" />
-  <img src="https://img.shields.io/badge/SQLite-Embedded%20%26%20File%20DB-003B57?logo=sqlite&logoColor=white" alt="SQLite" />
-</p>
+## Overview
 
----
+DBMSOnline Studio replaces local desktop clients (SSMS, pgAdmin, SQL Developer, DBeaver) with a single web interface. Developers, DBAs, and analysts can keep connections open to cloud-managed instances (AWS RDS, Azure SQL, GCP Cloud SQL, Render, Supabase, Neon, Oracle OCI, MongoDB Atlas), remote VPS servers, or local SQLite files, and switch between them from the sidebar without reloading the session.
 
-## 🌟 Overview
+### Supported engines
 
-**DBMSOnline Studio** is a modern, 100% web-based database management and business intelligence platform designed from the ground up for the cloud era. Unlike traditional desktop-bound tools (like SSMS, pgAdmin, Oracle SQL Developer, or DBeaver) that must be installed locally and often struggle across operating systems, DBMSOnline runs entirely in the browser. 
-
-It provides an enterprise-ready single pane of glass allowing developers, DBAs, and data analysts to connect to, query, visualize, and back up **any database located anywhere in the world**—whether hosted on **AWS**, **Microsoft Azure**, **Google Cloud Platform**, **Render**, **Supabase**, **Neon**, **MongoDB Atlas**, **Oracle Cloud (OCI)**, private VPS servers, or local development instances.
+| Engine | Tested targets | Authentication |
+| --- | --- | --- |
+| PostgreSQL | Render, Supabase, Neon, AWS RDS, self-hosted | Password, TLS/SSL, connection string |
+| Microsoft SQL Server | Azure SQL, AWS RDS, on-premise, Express | SQL auth, Windows integrated auth, connection string |
+| Oracle Database | Oracle Cloud (OCI), Autonomous DB, 19c/21c | Standard auth, TNS / service name, EZConnect |
+| MySQL / MariaDB | AWS Aurora, Cloud SQL, PlanetScale, DigitalOcean | Native password, TLS/SSL, connection string |
+| MongoDB | MongoDB Atlas, self-hosted replica sets | SCRAM-SHA-256, `mongodb+srv` URI |
+| SQLite | Local files, shared volumes, demo databases | Direct file path or in-memory |
 
 ---
 
-## 🌐 100% Online & Multi-Database by Design
+## Interface walkthrough
 
-### 🌍 Connect Anywhere Online (Not Just Your Local Machine)
-DBMSOnline is not limited to localhost or your internal network. You can securely connect to:
-- **Cloud-Managed Databases**: AWS RDS, Azure SQL Database, GCP Cloud SQL, Render PostgreSQL, Supabase, Neon Serverless Postgres, PlanetScale, MongoDB Atlas.
-- **Remote Servers & VPS**: Any remote Linux or Windows server hosting database services globally via custom ports, connection strings, and enforced TLS/SSL.
-- **Hybrid & On-Premises**: Corporate data centers, private cloud clusters, and containerized database instances (Docker/Kubernetes).
-- **Zero Local Client Footprint**: Access your entire database fleet from any laptop, desktop, tablet, or OS through any standard web browser without installing heavy database client packages or drivers.
+### 1. SQL editor, syntax highlighting, and Gemini Copilot repair
 
-### 🔀 Simultaneous Multi-Engine Database Connectivity
-Manage, inspect, and switch between completely different database systems in real time within the **exact same workspace**:
+Write and run queries across open tabs with live SQL syntax coloring, line numbers, keyboard execution (`F5` or `Ctrl+Enter`), and JSON/CSV export.
 
-| Engine | Deployment Scenarios Supported | Authentication Types |
-|---|---|---|
-| 🐘 **PostgreSQL** | Render Cloud, Supabase, Neon, AWS RDS, On-Prem | Password, SSL/TLS Certificates, Connection String |
-| 🏢 **Microsoft SQL Server (MSSQL)** | Azure SQL, AWS RDS for SQL Server, On-Prem, Express | SQL Auth, Windows Integrated Auth, Encrypted Connection String |
-| 🏛️ **Oracle Database** | Oracle Cloud Infrastructure (OCI), Autonomous DB, On-Prem 19c/21c | Standard Auth, TNS / Service Name, EZConnect |
-| 🐬 **MySQL / MariaDB** | AWS Aurora MySQL, Google Cloud SQL, PlanetScale, DigitalOcean | Native Password, SSL CA/Cert, Connection String |
-| 🍃 **MongoDB** | MongoDB Atlas Cloud, Self-Hosted Sharded Replica Sets | SCRAM-SHA-256, Mongo Connection Strings (mongodb+srv) |
-| 🪶 **SQLite** | Local / Shared Volume Embedded Databases, Demo DBs | Direct File Storage & In-Memory Instances |
+#### Dialect and schema error repair
 
-You can have a **PostgreSQL** cloud instance, an **Azure SQL Server**, an **Oracle production DB**, and a **MySQL cluster** active in your sidebar simultaneously, switching between them with a single click without disconnecting or reloading your session.
+If a query fails because of a dialect mismatch or an unknown column (for example, running T-SQL `TOP 5` and `Unit_Price` against a SQLite table), Gemini Copilot inspects the active schema and proposes a corrected query.
 
----
+![Gemini Copilot query repair](docs/screenshots/01a_query_autofix_suggestion.png)
 
-## 📸 Screenshots & Visual Tour
+#### Applying the fix
 
-### 1. Multi-Tab SQL Query Editor with Risk Telemetry & Gemini Copilot Auto-Fix
-*Execute complex SQL scripts across heterogeneous database engines with real-time performance metrics, AST risk profiling, and dynamic data masking. If a query fails due to dialect mismatches or column typos, the integrated **Gemini Copilot Autonomous Auto-Fix** instantly analyzes the error against the schema catalog and repairs the query with one click.*
+Clicking **Apply and run** replaces the query with the repaired statement (`SELECT * FROM Products ORDER BY Price DESC LIMIT 5;`), runs it against the active database, and reports row count and execution time.
 
-#### Step 1: Autonomous Error Diagnosis & Dialect Auto-Fix Suggestion
-*The user executes a query with a T-SQL dialect mismatch (`TOP 5`) and non-existent column (`Unit_Price`) against SQLite. The compiler rejects the query, and Gemini Copilot automatically diagnoses the failure, explaining the exact dialect and schema fix.*
-![Gemini Copilot Auto-Fix Suggestion](docs/screenshots/01a_query_autofix_suggestion.png)
+![SQL query editor results](docs/screenshots/01_query_editor.png)
 
-#### Step 2: Instant Execution Result After Applying Fix
-*With one click on **Apply Fix & Execute Now**, the repaired query (`SELECT * FROM Products ORDER BY Price DESC LIMIT 5;`) executes immediately with sub-millisecond execution duration and real-time telemetry.*
-![SQL Query Editor Execution Results](docs/screenshots/01_query_editor.png)
+#### Schema completions
 
-#### Step 3: Smart IntelliSense Auto-Suggest (Columns, Tables, Conditions & Keywords)
-*As developers compose queries, the built-in SSMS-style IntelliSense engine actively introspects the active database schema catalog in real-time, providing categorized autocompletions with visual type badges for Table Columns (`[C]`), Primary Keys (`🔑 PK`), Foreign Keys (`🔗 FK`), Catalog Tables (`[T]`), SQL Condition Operators (`⚡ CONDITION`), and Dialect Clauses (`[K]`).*
-![SQL Query Editor IntelliSense Auto-Suggest](docs/screenshots/01c_sql_editor_autosuggest.png)
+As you type, the completion popover reads tables, columns, primary keys (`PK`), foreign keys (`FK`), and SQL conditions from the active schema.
 
-### 2. Reactive Data Grid & Inline Record Mutations
-*Explore tables with server-side pagination, sorting, column data types, primary key markers, and inline row editing.*
-![Data Grid View](docs/screenshots/02_data_grid.png)
+![SQL editor schema completions](docs/screenshots/01c_sql_editor_autosuggest.png)
 
-### 3. Interactive Schema & ER Diagram Visualizer
-*Visual entity-relationship diagrams displaying schema structures, primary/foreign keys, and data types.*
-![Schema & ER Visualizer](docs/screenshots/03_er_diagram.png)
+### 2. Data grid and inline row editing
 
-### 4. Enterprise Security Audit Trail & Compliance Logging
-*Comprehensive audit trail logging client IP, execution duration, rows affected, query text, and security risk levels.*
-![Security Audit Trail](docs/screenshots/04_audit_logs.png)
+Browse table rows with server-side pagination, column types, primary key markers, and modal dialogs for inserting, editing, or deleting individual records.
 
-### 5. PowerBI-Inspired Visual Analytics & BI Engine
-*Create multi-page executive dashboards with date hierarchy drill-downs, slicers, metrics, and over 30 chart types.*
-![BI Reporting & Analytics](docs/screenshots/05_bi_reporting.png)
+![Data grid view](docs/screenshots/02_data_grid.png)
 
-### 6. Enterprise Admin Console & Role-Based Access Control (RBAC)
-*Manage tenants, simulate user roles (SuperAdmin, OrgAdmin, DBA, Developer, Auditor), and inspect backup snapshots.*
-![Enterprise Admin Console](docs/screenshots/06_admin_console.png)
+### 3. Schema diagram
 
-### 7. Multi-Engine Connection Profile Manager
-*Configure and test database connections across PostgreSQL, MSSQL, Oracle, MySQL, SQLite, and MongoDB with TLS/SSL enforcement.*
-![Connection Profile Manager](docs/screenshots/07_connection_modal.png)
+Inspect tables, columns, and primary/foreign key relationships on a draggable canvas. Create new tables or connect relationships directly from the toolbar.
 
-### 8. Database Snapshot Backup & Restoration Console
-*Generate point-in-time snapshot backups and restore database states with one click.*
-![Database Snapshot Backup](docs/screenshots/08_backup_restore_modal.png)
+![Schema diagram](docs/screenshots/03_er_diagram.png)
+
+### 4. Security audit logs
+
+Every executed query and snapshot action is logged with timestamp, client IP, role, engine, database name, SQL text, duration, and pass/fail status.
+
+![Security audit trail](docs/screenshots/04_audit_logs.png)
+
+### 5. BI studio
+
+Build multi-page visual dashboards directly on top of your database tables with bar, column, line, pie, donut, KPI, and date-hierarchy slicer cards. Dashboards can be saved into snapshot slots or exported as `.dbdash`, standalone HTML, JSON, or PNG.
+
+![BI studio](docs/screenshots/05_bi_reporting.png)
+
+### 6. Admin console and RBAC
+
+Switch between Super Admin and Org Admin views to manage organizations, invite workspace members with role-based permissions (DBA, Developer, Auditor), and trigger database maintenance jobs.
+
+![Admin console](docs/screenshots/06_admin_console.png)
+
+### 7. Multi-engine connection profiles
+
+Add, edit, and test connections across all six supported providers with optional TLS/SSL enforcement, read-only mode, or raw connection strings. Credentials are encrypted with AES-256-GCM before being stored.
+
+![Database connection modal](docs/screenshots/07_connection_modal.png)
+
+### 8. Snapshot backup and restore
+
+Generate full database snapshot files, review previous backups for the active connection, or restore a database from a saved SQL script.
+
+![Create backup snapshot modal](docs/screenshots/08_backup_restore_modal.png)
 
 ---
 
-## 🏗️ Architecture & Technology Stack
+## Architecture
 
-DBMSOnline is architected using **Clean Onion Architecture** to ensure clean separation of concerns, high testability, and decoupled database providers via the **Strategy & Factory Patterns**.
+The backend follows a four-layer onion layout (`Domain`, `Application`, `Infrastructure`, `Api`), with database providers isolated behind `IDbProvider` and resolved through `DbProviderFactory`.
 
 ```mermaid
 graph TD
-    UI["Frontend: Angular SPA (TypeScript + ApexCharts + SignalR)"]
-    API["API Layer: DBMSOnline.Api (ASP.NET Core 9 / Controllers / Hubs)"]
-    APP["Application Layer: DBMSOnline.Application (Services / DTOs / Validators)"]
-    INFRA["Infrastructure: DBMSOnline.Infrastructure (DB Providers / Encryption / Repos)"]
-    DOM["Domain: DBMSOnline.Domain (Entities / Enums / Core Interfaces)"]
+    UI["Frontend: Angular 19 SPA (TypeScript + SignalR)"]
+    API["API: DBMSOnline.Api (ASP.NET Core 9 Controllers & Hubs)"]
+    APP["Application: DBMSOnline.Application (Services, DTOs, Validators)"]
+    INFRA["Infrastructure: DBMSOnline.Infrastructure (DB Providers, AES-GCM, EF Core)"]
+    DOM["Domain: DBMSOnline.Domain (Entities, Enums, Interfaces)"]
 
     UI -->|HTTP / WebSocket| API
     API --> APP
@@ -122,145 +114,95 @@ graph TD
     API --> INFRA
 ```
 
-### Technology Breakdown
-
-| Component | Technology | Description |
-|---|---|---|
-| **Backend Core** | C# / .NET 9.0 & 10.0 Preview | High-performance asynchronous Web API |
-| **Architecture** | Clean Onion Architecture | Domain, Application, Infrastructure, Presentation (API) |
-| **Real-Time** | ASP.NET Core SignalR | Query streaming, real-time telemetry, and cancellation tokens |
-| **Database Providers** | Strategy Pattern (`IDbProvider`) | PostgreSQL (Npgsql), MSSQL (Microsoft.Data.SqlClient), MySQL (MySqlConnector), SQLite (Microsoft.Data.Sqlite), Oracle, MongoDB |
-| **Frontend UI** | Angular 18+ / 19 SPA | Modular Angular architecture, reactive forms, Datta-Able theme |
-| **Visual Analytics** | ApexCharts & Custom BI Engine | 30+ chart types, field aggregation engine, date hierarchies |
-| **Security & Crypto** | AES-256-GCM + SSRF Guard | Authenticated encryption for connection strings & credential store |
-| **Data Validation** | FluentValidation | Strict DTO validation and input sanitization |
+| Layer | Stack | Role |
+| --- | --- | --- |
+| Backend API | C# / .NET 9 & 10 | REST controllers, middleware, SignalR hub |
+| Real-time | ASP.NET Core SignalR | Progress updates and audit streaming |
+| Providers | Npgsql, SqlClient, MySqlConnector, SQLite, Oracle, MongoDB | Engine-specific execution and schema introspection |
+| Frontend | Angular 19 SPA | SQL editor, data grid, ER canvas, BI studio, admin console |
+| Security | AES-256-GCM, SSRF guard, AST query checker | Encrypted credentials, loopback/metadata protection, data masking |
+| Validation | FluentValidation | Request DTO validation |
 
 ---
 
-## 🚀 Getting Started
+## Getting started
 
 ### Prerequisites
 
-Ensure you have the following installed on your development machine:
-- [.NET 9.0 SDK](https://dotnet.microsoft.com/download) (or higher)
-- [Node.js](https://nodejs.org/) (v18.x, v20.x, or v22+)
-- [npm](https://www.npmjs.com/) (v9.x or higher)
-- Any supported online or local database instance (PostgreSQL, SQL Server, Oracle, MySQL, MongoDB) or use the included **Local SQLite Demo DB**.
+- [.NET 9 SDK](https://dotnet.microsoft.com/download) or newer
+- [Node.js](https://nodejs.org/) v18+ and npm v9+ (only needed if modifying the frontend)
 
----
+### Run locally
 
-### Step 1: Clone the Repository
+The backend ships with an embedded SQLite metadata store and a pre-seeded demo database (`demo_dbms.db`), plus the pre-built Angular bundle in `wwwroot`.
 
 ```bash
 git clone https://github.com/Anaszor/DBMSOnline.git
-cd DBMSOnline
+cd DBMSOnline/backend/DBMSOnline.Api
+dotnet restore
+dotnet run --urls http://localhost:5123
 ```
 
----
+Open:
+- Application: `http://localhost:5123`
+- Swagger UI: `http://localhost:5123/swagger`
 
-### Step 2: Backend Setup & Run
+### Frontend development
 
-The backend is pre-configured with a SQLite metadata store and an embedded demo database (`demo_dbms.db`).
+```bash
+cd frontend/dbms-online-ui
+npm install
+npm start
+```
 
-1. Navigate to the backend directory:
-   ```bash
-   cd backend/DBMSOnline.Api
-   ```
+To rebuild the production Angular bundle into the backend `wwwroot` folder:
 
-2. Restore NuGet dependencies and build the solution:
-   ```bash
-   dotnet restore
-   dotnet build
-   ```
-
-3. Run the backend API server:
-   ```bash
-   dotnet run
-   ```
-
-   The backend will start and listen on:
-   - **Web UI & API**: `http://localhost:5123`
-   - **Swagger OpenAPI Docs**: `http://localhost:5123/swagger`
-
-> **Note**: The backend project is configured to serve the pre-built Angular SPA directly from `wwwroot`. Once running, navigating to `http://localhost:5123` will open the full application immediately!
-
----
-
-### Step 3: Frontend Development Setup (Optional)
-
-If you wish to modify or develop the Angular frontend:
-
-1. Navigate to the frontend project directory:
-   ```bash
-   cd frontend/dbms-online-ui
-   ```
-
-2. Install npm dependencies:
-   ```bash
-   npm install
-   ```
-
-3. Run the Angular development server:
-   ```bash
-   npm start
-   # Or: npx ng serve --port 4200
-   ```
-
-4. Open your browser at `http://localhost:4200`.
-
-To build the frontend for production deployment into the backend's `wwwroot`:
 ```bash
 npx ng build --output-path=../../backend/DBMSOnline.Api/wwwroot
 ```
 
----
-
-## 🔒 Security Architecture
-
-| Feature | Implementation | Purpose |
-|---|---|---|
-| **Credential Encryption** | `AesGcmEncryptionService` (AES-256-GCM) | Encrypts stored passwords and connection strings with authenticated tag verification. |
-| **SSRF Guard** | `SsrfGuardService` | Validates hostnames and IP addresses against restricted loopbacks and internal cloud metadata endpoints. |
-| **AST Query Safety** | `QuerySafetyEngine` | Parses SQL tokens prior to execution, detecting hazardous queries (unindexed deletes, truncate tables, Cartesian joins). |
-| **Data Masking** | `MaskingService` | Automatically detects and masks sensitive columns (e.g. `Password`, `Token`, `Secret`, `SSN`) in query results. |
-| **Audit Compliance** | `AuditLogger` & `AuditLogs` Table | Tracks every executed query, user role, client IP, execution duration, and query hash. |
+(Note: Angular 19 outputs into `wwwroot/browser`; move its contents up into `wwwroot/` so ASP.NET static files serve `index.html` at the root.)
 
 ---
 
-## 📡 REST API Reference
+## Security controls
 
-The backend exposes a structured RESTful API documented via Swagger:
-
-| Area | HTTP Method & Route | Description |
-|---|---|---|
-| **Connections** | `GET /api/connections` | Retrieve all saved database connection profiles. |
-| | `POST /api/connections` | Create a new encrypted database connection profile. |
-| | `POST /api/connections/test` | Test database connectivity before saving. |
-| | `DELETE /api/connections/{id}` | Delete a saved database connection profile. |
-| **Schema** | `GET /api/schema/databases/{id}` | List databases accessible on the connection. |
-| | `GET /api/schema/tables/{id}` | List tables, schemas, and row count estimations. |
-| | `GET /api/schema/columns/{id}` | List columns, data types, nullability, and keys. |
-| | `GET /api/schema/relations/{id}` | List foreign-key relations for ER diagram generation. |
-| **Queries** | `POST /api/query/execute` | Execute SQL queries with timeout and safety controls. |
-| **Data Grid** | `POST /api/data/page` | Fetch paginated table data with sorting and filtering. |
-| | `POST /api/data/mutate` | Insert, update, or delete an individual table row. |
-| **Backup / Restore** | `POST /api/backuprestore/backup` | Create a full snapshot backup of a database. |
-| | `POST /api/backuprestore/restore` | Restore a database state from a backup snapshot. |
-| **Import / Export** | `POST /api/importexport/export-table` | Export table data to SQL, CSV, or JSON format. |
-| | `POST /api/importexport/import-table` | Import CSV/JSON records into a target database table. |
-| **Reporting & BI** | `GET /api/reporting/analytics` | Fetch telemetry metrics and dashboard analytics. |
-| | `POST /api/reporting/reports` | Save or update custom BI report configurations. |
-| **Audit Logs** | `GET /api/audit` | Fetch immutable security audit logs for compliance. |
+| Control | Class | Behavior |
+| --- | --- | --- |
+| Credential encryption | `AesGcmEncryptionService` | Encrypts saved passwords and connection strings with AES-256-GCM |
+| SSRF protection | `SsrfGuardService` | Blocks restricted hostnames and cloud metadata IP ranges |
+| Query safety checks | `QuerySafetyEngine` | Flags high-risk operations (unfiltered deletes, truncates, drops) before execution |
+| Sensitive column masking | `MaskingService` | Masks columns matching secret/password/token patterns in result sets |
+| Audit trail | `AuditLogger` | Records query text, duration, client IP, role, and outcome to `AuditLogs` |
 
 ---
 
-## 👥 Authors & Acknowledgments
+## REST API reference
 
-- **Lead Engineer & Architect**: **Anas Al-Zoriqi** ([@Anaszor](https://github.com/Anaszor))
-- Built with modern open-source technologies: [.NET](https://github.com/dotnet/aspnetcore), [Angular](https://github.com/angular/angular), [Datta-Able](https://github.com/codedthemes/datta-able-free-angular-admin-template), and [ApexCharts](https://apexcharts.com/).
+| Area | Endpoint | Purpose |
+| --- | --- | --- |
+| Connections | `GET /api/connections` | List saved connection profiles |
+| | `POST /api/connections` | Create or update an encrypted connection profile |
+| | `POST /api/connections/test` | Verify connectivity before saving |
+| | `DELETE /api/connections/{id}` | Remove a connection profile |
+| Schema | `GET /api/schema/databases/{id}` | List accessible databases |
+| | `GET /api/schema/tables/{id}` | List tables, views, and approximate row counts |
+| | `GET /api/schema/columns/{id}` | Inspect column names, types, nullability, and keys |
+| | `GET /api/schema/relations/{id}` | Fetch foreign key relationships for the ER diagram |
+| Queries | `POST /api/query/execute` | Execute SQL with safety checks and telemetry |
+| Data grid | `POST /api/data/page` | Fetch paginated, sorted table rows |
+| | `POST /api/data/mutate` | Insert, update, or delete a single row |
+| Backup & restore | `POST /api/backuprestore/backup` | Create a database snapshot |
+| | `POST /api/backuprestore/restore` | Restore a database from a snapshot script |
+| Import & export | `POST /api/importexport/export-table` | Export table or database to SQL, CSV, or JSON |
+| | `POST /api/importexport/import-table` | Import CSV, JSON, or SQL scripts |
+| BI studio | `GET /api/reporting/analytics` | Retrieve saved visuals and analytics metrics |
+| | `POST /api/reporting/reports` | Save or update a dashboard visual |
+| Audit | `GET /api/audit` | Query recorded security audit entries |
 
 ---
 
-## 📄 License
+## Author & license
 
-This project is licensed under the **MIT License** - see the [LICENSE](LICENSE) file for details.
+- **Anas Al-Zoriqi** ([@Anaszor](https://github.com/Anaszor))
+- Licensed under the [MIT License](LICENSE).
