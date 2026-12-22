@@ -78,7 +78,20 @@
       <!-- DATABASES & TABLES TREE -->
       @if (selectedConnection) {
         <div class="sidebar-section sidebar-section-scroll">
-          <div class="sidebar-title">Database</div>
+          <div class="sidebar-title">
+            <span>Database ({{ databases.length }})</span>
+            <div style="display: inline-flex; align-items: center; gap: 4px;">
+              @if (!selectedConnection.isReadOnly) {
+                <button class="btn btn-secondary btn-xs" style="padding: 0 6px; height: 22px; font-size: 11px;" (click)="openCreateDbModal()" title="Create a new database on this server">
+                  <app-icon name="plus" [size]="11"></app-icon>
+                  <span>New DB</span>
+                </button>
+              }
+              <button class="icon-btn" (click)="loadDatabases(selectedConnection.id)" title="Refresh databases">
+                <app-icon name="refresh" [size]="13"></app-icon>
+              </button>
+            </div>
+          </div>
           <app-select
             [options]="databaseSelectOptions"
             [value]="selectedDatabase"
@@ -223,6 +236,14 @@
           <app-icon name="bar-chart" [size]="16"></app-icon>
           <span>BI studio</span>
         </button>
+        <button class="tab-btn" [class.active]="activeTab === 'bridge'" (click)="switchTab('bridge')">
+          <app-icon name="link" [size]="16"></app-icon>
+          <span>DB bridge</span>
+        </button>
+        <button class="tab-btn" [class.active]="activeTab === 'migration'" (click)="switchTab('migration')">
+          <app-icon name="repeat" [size]="16"></app-icon>
+          <span>Data migration</span>
+        </button>
         <button class="tab-btn" [class.active]="activeTab === 'admin'" (click)="switchTab('admin'); loadAdminData();">
           <app-icon name="users" [size]="16"></app-icon>
           <span>Admin</span>
@@ -310,8 +331,20 @@
                       <span class="btn-keycap">F5</span>
                     }
                   </button>
+                  <button class="btn btn-secondary btn-sm" (click)="autoFixEditorQuery()" [disabled]="isAutoFixingQuery || !selectedConnection" title="Read live database & all tables to convert plain text or repair broken SQL">
+                    <app-icon name="sparkles" [size]="14"></app-icon>
+                    @if (isAutoFixingQuery) {
+                      <span>Scanning DB schema...</span>
+                    } @else {
+                      <span>AI Fix / Text→SQL</span>
+                    }
+                  </button>
+                  <button class="btn btn-ghost btn-xs" (click)="showCopilotKeyInput = !showCopilotKeyInput" title="Optional Gemini API Key override">
+                    <app-icon name="key" [size]="13"></app-icon>
+                  </button>
                   <span class="meta-text">
                     Database <span class="meta-mono" style="color: var(--text-primary);">{{ getShortDbName(selectedDatabase) }}</span>
+                    <span class="meta-mono" style="margin-left: 6px; color: var(--text-muted);">({{ tablesOnly.length }} tables)</span>
                   </span>
                 </div>
                 @if (queryResult) {
@@ -327,6 +360,59 @@
                   </div>
                 }
               </div>
+
+              @if (showCopilotKeyInput) {
+                <div class="copilot-key-bar">
+                  <span class="meta-text">Optional Gemini API Key:</span>
+                  <input type="password"
+                         class="form-control"
+                         style="max-width: 320px; height: 28px; font-size: 12px;"
+                         [(ngModel)]="copilotApiKeyOverride"
+                         placeholder="Leave empty to use built-in Schema-Aware SQL Engine">
+                  <button class="btn btn-ghost btn-xs" (click)="showCopilotKeyInput = false">Done</button>
+                </div>
+              }
+
+              <!-- LIVE SCHEMA-AWARE AI SUGGESTION PANEL (works for both plain text and broken SQL) -->
+              @if (editorCopilotSuggestion && (!queryResult || queryResult.success)) {
+                <div class="copilot-autofix-box" style="margin-top: 12px;">
+                  <div class="copilot-suggestion-card" style="margin-top: 0;">
+                    <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 10px;">
+                      <div style="font-size: 13px; color: var(--text-primary);">
+                        <span style="font-weight: 600; color: var(--accent);">AI Schema-Aware Suggestion</span>
+                        <span class="schema-scan-badge">{{ editorCopilotSuggestion.usedEngine }}</span>
+                        @if (editorCopilotSuggestion.tablesScanned) {
+                          <span class="schema-scan-badge">{{ editorCopilotSuggestion.tablesScanned }} tables read</span>
+                        }
+                        <div style="margin-top: 4px; color: var(--text-secondary);">{{ editorCopilotSuggestion.explanation }}</div>
+                      </div>
+                      <button class="icon-btn" (click)="dismissEditorSuggestion()" title="Dismiss">
+                        <app-icon name="x" [size]="14"></app-icon>
+                      </button>
+                    </div>
+                    @if (editorCopilotSuggestion.inspectedTables && editorCopilotSuggestion.inspectedTables.length > 0) {
+                      <div class="schema-scan-pills">
+                        <span class="meta-text" style="font-size: 11px;">Matched schema:</span>
+                        @for (t of editorCopilotSuggestion.inspectedTables; track t) {
+                          <span class="keycap">{{ t }}</span>
+                        }
+                      </div>
+                    }
+                    <div class="meta-mono" style="margin: 8px 0 4px;">Suggested executable query</div>
+                    <pre class="code-preview sql-code-dark" [innerHTML]="highlightSqlSnippet(editorCopilotSuggestion.fixedQuery)"></pre>
+                    <div class="action-group" style="margin-top: 10px;">
+                      <button class="btn btn-accent btn-sm" (click)="applyEditorFixAndRun()">
+                        <app-icon name="play" [size]="14"></app-icon>
+                        <span>Apply and run</span>
+                      </button>
+                      <button class="btn btn-secondary btn-sm" (click)="applyEditorFixOnly()">
+                        <app-icon name="copy" [size]="14"></app-icon>
+                        <span>Copy to editor</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              }
             </div>
           </div>
 
@@ -365,10 +451,22 @@
 
                     @if (editorCopilotSuggestion) {
                       <div class="copilot-suggestion-card">
-                        <div style="font-size: 13px; color: var(--text-primary); margin-bottom: 12px;">
-                          <span style="font-weight: 500; color: var(--accent);">Diagnosis</span>
-                          <span style="margin-left: 8px; color: var(--text-secondary);">{{ editorCopilotSuggestion.explanation }}</span>
+                        <div style="font-size: 13px; color: var(--text-primary); margin-bottom: 10px;">
+                          <span style="font-weight: 600; color: var(--accent);">Diagnosis</span>
+                          <span class="schema-scan-badge">{{ editorCopilotSuggestion.usedEngine }}</span>
+                          @if (editorCopilotSuggestion.tablesScanned) {
+                            <span class="schema-scan-badge">{{ editorCopilotSuggestion.tablesScanned }} tables read</span>
+                          }
+                          <div style="margin-top: 4px; color: var(--text-secondary);">{{ editorCopilotSuggestion.explanation }}</div>
                         </div>
+                        @if (editorCopilotSuggestion.inspectedTables && editorCopilotSuggestion.inspectedTables.length > 0) {
+                          <div class="schema-scan-pills" style="margin-bottom: 8px;">
+                            <span class="meta-text" style="font-size: 11px;">Tables inspected:</span>
+                            @for (t of editorCopilotSuggestion.inspectedTables; track t) {
+                              <span class="keycap">{{ t }}</span>
+                            }
+                          </div>
+                        }
                         <div class="meta-mono" style="margin-bottom: 4px;">Suggested query</div>
                         <pre class="code-preview sql-code-dark" [innerHTML]="highlightSqlSnippet(editorCopilotSuggestion.fixedQuery)"></pre>
                         <div class="action-group">
@@ -518,6 +616,10 @@
               <button class="btn btn-secondary btn-sm" (click)="openAddRelationModal()">
                 <app-icon name="link" [size]="14"></app-icon>
                 <span>Add relationship</span>
+              </button>
+              <button class="btn btn-accent btn-sm" (click)="suggestAiRelations()" [disabled]="isSuggestingRelations || !selectedConnection" title="Analyze tables and columns to discover missing foreign key relationships">
+                <app-icon name="sparkles" [size]="14"></app-icon>
+                <span>{{ isSuggestingRelations ? 'Analyzing schema...' : 'AI Suggest Relations' }}</span>
               </button>
             </div>
             <div class="action-group">
@@ -5719,8 +5821,1649 @@
         </div>
       }
 
+      <!-- ======================================================================= -->
+      <!-- TAB: CROSS-DATABASE BRIDGE (HETEROGENEOUS FEDERATION & SYNC ENGINE)     -->
+      <!-- ======================================================================= -->
+      @if (activeTab === 'bridge') {
+        <div class="tab-content bridge-workspace">
+          <div class="workspace-header-row">
+            <div>
+              <h2 class="section-heading">Universal Cross-Database Bridge (All-to-All)</h2>
+              <p class="meta-text">Bridge any two database engines across all 36 pairs — live federated JOINs, REST API Gateway (X-API-Key), turbo streaming sync, scheduled auto-sync, webhooks, and native linked-server / FDW DDL.</p>
+              <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px;">
+                <span class="db-tag tag-sqlserver">MS SQL Server</span>
+                <span class="meta-text">↔</span>
+                <span class="db-tag tag-postgres">PostgreSQL</span>
+                <span class="meta-text">↔</span>
+                <span class="db-tag tag-mysql">MySQL / MariaDB</span>
+                <span class="meta-text">↔</span>
+                <span class="db-tag tag-oracle">Oracle</span>
+                <span class="meta-text">↔</span>
+                <span class="db-tag tag-sqlite">SQLite</span>
+                <span class="meta-text">↔</span>
+                <span class="db-tag tag-mongo">MongoDB</span>
+                <span class="keycap" style="margin-left: 4px;">6 × 6 = 36 Engine Pairs</span>
+              </div>
+            </div>
+            <div class="action-group">
+              <button class="btn btn-secondary btn-sm" (click)="loadBridges()">
+                <app-icon name="refresh" [size]="14"></app-icon>
+                <span>Refresh</span>
+              </button>
+              <button class="btn btn-accent btn-sm" (click)="openNewBridgeModal()">
+                <app-icon name="plus" [size]="14"></app-icon>
+                <span>New DB bridge</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="bridge-layout">
+            <!-- LEFT: SAVED BRIDGES LIST -->
+            <div class="bridge-sidebar-card">
+              <div class="panel-header-sm">
+                <span>Configured Bridges ({{ bridges.length }})</span>
+              </div>
+              <div class="bridge-list">
+                @for (b of bridges; track b.id) {
+                  <div class="bridge-item"
+                       [class.active]="selectedBridge?.id === b.id"
+                       (click)="selectBridge(b)">
+                    <div class="bridge-item-top">
+                      <div class="bridge-item-name">{{ b.name }}</div>
+                      <button class="conn-action-btn conn-action-delete" (click)="deleteBridge(b, $event)" title="Delete bridge">
+                        <app-icon name="trash" [size]="13"></app-icon>
+                      </button>
+                    </div>
+                    <div class="engine-badge-flow">
+                      <span class="db-tag" [ngClass]="getDbTypeTagClass(b.sourceDatabaseType)">{{ getDbTypeName(b.sourceDatabaseType) }}</span>
+                      <app-icon name="arrow-right" [size]="12"></app-icon>
+                      <span class="db-tag" [ngClass]="getDbTypeTagClass(b.targetDatabaseType)">{{ getDbTypeName(b.targetDatabaseType) }}</span>
+                    </div>
+                    <div class="bridge-item-meta">
+                      {{ b.sourceConnectionName }} ↔ {{ b.targetConnectionName }}
+                    </div>
+                    @if (b.lastSyncedAt) {
+                      <div class="bridge-item-sync">
+                        Synced {{ b.lastSyncRows }} rows · {{ b.status }}
+                      </div>
+                    }
+                  </div>
+                } @empty {
+                  <div class="empty-state-box">
+                    <app-icon name="link" [size]="24"></app-icon>
+                    <div style="font-weight: 500; margin-top: 8px;">No bridges yet</div>
+                    <p class="meta-text" style="font-size: 12px; margin: 6px 0 12px;">Create a bridge to link Oracle with MS SQL, PostgreSQL with MySQL, or join your two local demo databases right now.</p>
+                    <button class="btn btn-accent btn-xs" (click)="openNewBridgeModal()">Create first bridge</button>
+                  </div>
+                }
+              </div>
+            </div>
+
+            <!-- RIGHT: ACTIVE BRIDGE STUDIO -->
+            <div class="bridge-main-card">
+              @if (selectedBridge) {
+                <div class="bridge-hero-bar">
+                  <div>
+                    <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                      <h3 style="font-size: 16px; font-weight: 600;">{{ selectedBridge.name }}</h3>
+                      <span class="db-tag" [ngClass]="getDbTypeTagClass(selectedBridge.sourceDatabaseType)">
+                        &#64;source: {{ getDbTypeName(selectedBridge.sourceDatabaseType) }} ({{ selectedBridge.sourceConnectionName }})
+                      </span>
+                      <app-icon name="arrow-right" [size]="14"></app-icon>
+                      <span class="db-tag" [ngClass]="getDbTypeTagClass(selectedBridge.targetDatabaseType)">
+                        &#64;target: {{ getDbTypeName(selectedBridge.targetDatabaseType) }} ({{ selectedBridge.targetConnectionName }})
+                      </span>
+                    </div>
+                    <div class="meta-text" style="font-size: 12px; margin-top: 4px;">
+                      Source DB: <span class="mono">{{ getShortDbName(selectedBridge.sourceDatabase) }}</span> ({{ bridgeSourceTables.length }} tables) ·
+                      Target DB: <span class="mono">{{ getShortDbName(selectedBridge.targetDatabase) }}</span> ({{ bridgeTargetTables.length }} tables)
+                    </div>
+                  </div>
+                  <div class="action-group">
+                    <button class="btn btn-secondary btn-sm" (click)="testSelectedBridgeHealth()" [disabled]="isTestingBridge">
+                      <app-icon name="activity" [size]="14"></app-icon>
+                      <span>{{ isTestingBridge ? 'Testing...' : 'Test both endpoints' }}</span>
+                    </button>
+                  </div>
+                </div>
+
+                @if (bridgeHealth) {
+                  <div class="alert-banner" [class.alert-success]="bridgeHealth.success" [class.alert-danger]="!bridgeHealth.success" style="margin-bottom: 14px;">
+                    <app-icon [name]="bridgeHealth.success ? 'check-circle' : 'alert-circle'" [size]="16"></app-icon>
+                    <div>
+                      <div style="font-weight: 500;">{{ bridgeHealth.summary }}</div>
+                    </div>
+                  </div>
+                }
+
+                <!-- BRIDGE SUB-TABS -->
+                <div class="subtabs-strip">
+                  <button class="subtab-pill" [class.active]="bridgeSubTab === 'federated'" (click)="bridgeSubTab = 'federated'">
+                    <app-icon name="terminal" [size]="14"></app-icon>
+                    <span>Live Federated Query</span>
+                  </button>
+                  <button class="subtab-pill" [class.active]="bridgeSubTab === 'api'" (click)="bridgeSubTab = 'api'; loadBridgeVirtualEndpoints();">
+                    <app-icon name="server" [size]="14"></app-icon>
+                    <span>Enterprise API Gateway ({{ bridgeEndpoints.length }})</span>
+                  </button>
+                  <button class="subtab-pill" [class.active]="bridgeSubTab === 'sync'" (click)="bridgeSubTab = 'sync'">
+                    <app-icon name="repeat" [size]="14"></app-icon>
+                    <span>Table Sync</span>
+                  </button>
+                  <button class="subtab-pill" [class.active]="bridgeSubTab === 'schedules'" (click)="bridgeSubTab = 'schedules'; loadBridgeSchedules();">
+                    <app-icon name="clock" [size]="14"></app-icon>
+                    <span>Auto-Sync &amp; Webhooks ({{ bridgeSchedules.length }})</span>
+                  </button>
+                  <button class="subtab-pill" [class.active]="bridgeSubTab === 'native'" (click)="bridgeSubTab = 'native'; loadBridgeNativeScript();">
+                    <app-icon name="code" [size]="14"></app-icon>
+                    <span>Native Linked Server DDL</span>
+                  </button>
+                </div>
+
+                <!-- SUB-TAB 1: LIVE FEDERATED QUERY -->
+                @if (bridgeSubTab === 'federated') {
+                  <div class="bridge-section-body">
+                    <div class="action-bar-between" style="margin-bottom: 10px;">
+                      <div class="action-group">
+                        <button class="btn btn-xs" [class.btn-accent]="bridgeQueryMode === 'sql'" [class.btn-secondary]="bridgeQueryMode !== 'sql'" (click)="bridgeQueryMode = 'sql'">Federated SQL</button>
+                        <button class="btn btn-xs" [class.btn-accent]="bridgeQueryMode === 'visual'" [class.btn-secondary]="bridgeQueryMode !== 'visual'" (click)="bridgeQueryMode = 'visual'">Visual Cross-DB Join Builder</button>
+                      </div>
+                      <span class="meta-text" style="font-size: 12px;">Use <span class="keycap">&#64;source.TableName</span> and <span class="keycap">&#64;target.TableName</span></span>
+                    </div>
+
+                    @if (bridgeQueryMode === 'visual') {
+                      <div class="visual-join-grid">
+                        <div class="form-group" style="margin: 0;">
+                          <label>Source table (&#64;source)</label>
+                          <select class="form-control" [(ngModel)]="bridgeVisualJoin.sourceTable" (change)="onBridgeVisualSourceTableChange()">
+                            @for (t of bridgeSourceTables; track t.tableName) {
+                              <option [value]="t.tableName">{{ t.tableName }}</option>
+                            }
+                          </select>
+                        </div>
+                        <div class="form-group" style="margin: 0;">
+                          <label>Source join column</label>
+                          <select class="form-control" [(ngModel)]="bridgeVisualJoin.sourceJoinColumn">
+                            @for (c of bridgeSourceCols; track c.columnName) {
+                              <option [value]="c.columnName">{{ c.columnName }} ({{ c.dataType }})</option>
+                            }
+                          </select>
+                        </div>
+                        <div class="form-group" style="margin: 0;">
+                          <label>Join type</label>
+                          <select class="form-control" [(ngModel)]="bridgeVisualJoin.joinType">
+                            <option value="INNER">INNER JOIN</option>
+                            <option value="LEFT">LEFT JOIN</option>
+                            <option value="RIGHT">RIGHT JOIN</option>
+                            <option value="FULL">FULL OUTER JOIN</option>
+                          </select>
+                        </div>
+                        <div class="form-group" style="margin: 0;">
+                          <label>Target table (&#64;target)</label>
+                          <select class="form-control" [(ngModel)]="bridgeVisualJoin.targetTable" (change)="onBridgeVisualTargetTableChange()">
+                            @for (t of bridgeTargetTables; track t.tableName) {
+                              <option [value]="t.tableName">{{ t.tableName }}</option>
+                            }
+                          </select>
+                        </div>
+                        <div class="form-group" style="margin: 0;">
+                          <label>Target join column</label>
+                          <select class="form-control" [(ngModel)]="bridgeVisualJoin.targetJoinColumn">
+                            @for (c of bridgeTargetCols; track c.columnName) {
+                              <option [value]="c.columnName">{{ c.columnName }} ({{ c.dataType }})</option>
+                            }
+                          </select>
+                        </div>
+                        <div class="form-group" style="margin: 0;">
+                          <label>Optional WHERE filter</label>
+                          <input type="text" class="form-control" [(ngModel)]="bridgeVisualJoin.whereClause" placeholder="e.g. t.AnnualContractValue > 100000">
+                        </div>
+                      </div>
+                    } @else {
+                      <div class="bridge-sql-box">
+                        <textarea class="bridge-sql-textarea mono"
+                                  rows="6"
+                                  [(ngModel)]="bridgeFederatedSql"
+                                  spellcheck="false"
+                                  placeholder="SELECT s.*, t.* FROM @source.Customers s INNER JOIN @target.Orders t ON s.Id = t.CustomerId;"></textarea>
+                      </div>
+                    }
+
+                    <div class="action-bar-between" style="margin-top: 10px;">
+                      <div class="action-group">
+                        <button class="btn btn-accent btn-sm" (click)="runBridgeFederatedQuery()" [disabled]="isRunningBridgeQuery">
+                          <app-icon name="play" [size]="14"></app-icon>
+                          <span>{{ isRunningBridgeQuery ? 'Executing across both engines...' : 'Run Federated Query' }}</span>
+                        </button>
+                        <button class="btn btn-secondary btn-sm" (click)="openPublishFederatedAsApi()" title="Publish this cross-DB query as a secure REST API with API Key & client code">
+                          <app-icon name="server" [size]="14"></app-icon>
+                          <span>Publish as API Endpoint</span>
+                        </button>
+                      </div>
+                      <div class="schema-scan-pills" style="margin: 0;">
+                        <span class="meta-text" style="font-size: 11px;">Source tables:</span>
+                        @for (t of bridgeSourceTables.slice(0, 6); track t.tableName) {
+                          <span class="keycap">&#64;source.{{ t.tableName }}</span>
+                        }
+                        <span class="meta-text" style="font-size: 11px; margin-left: 6px;">Target tables:</span>
+                        @for (t of bridgeTargetTables.slice(0, 6); track t.tableName) {
+                          <span class="keycap">&#64;target.{{ t.tableName }}</span>
+                        }
+                      </div>
+                    </div>
+
+                    @if (bridgeQueryResult) {
+                      @if (!bridgeQueryResult.success) {
+                        <div class="alert-banner alert-danger" style="margin-top: 14px;">
+                          <app-icon name="alert-circle" [size]="16"></app-icon>
+                          <div class="mono" style="font-size: 12px;">{{ bridgeQueryResult.errorMessage }}</div>
+                        </div>
+                      } @else {
+                        <div class="telemetry-bar" style="margin-top: 14px; border: 1px solid var(--border-hairline); border-radius: 8px 8px 0 0;">
+                          <div class="telemetry-metric"><span>Rows joined</span><span class="telemetry-value">{{ bridgeQueryResult.rowsReturned }}</span></div>
+                          <div class="telemetry-metric"><span>Source fetch ({{ bridgeQueryResult.sourceEngine }})</span><span class="telemetry-value">{{ bridgeQueryResult.sourceFetchMs }} ms</span></div>
+                          <div class="telemetry-metric"><span>Target fetch ({{ bridgeQueryResult.targetEngine }})</span><span class="telemetry-value">{{ bridgeQueryResult.targetFetchMs }} ms</span></div>
+                          <div class="telemetry-metric"><span>Federation join</span><span class="telemetry-value">{{ bridgeQueryResult.federationMs }} ms</span></div>
+                          <div class="telemetry-metric"><span>Total</span><span class="telemetry-value">{{ bridgeQueryResult.totalDurationMs }} ms</span></div>
+                        </div>
+                        <div class="table-wrapper" style="max-height: 340px; border: 1px solid var(--border-hairline); border-top: none; border-radius: 0 0 8px 8px;">
+                          <table class="data-table">
+                            <thead>
+                              <tr>
+                                @for (col of bridgeQueryResult.columns; track col) {
+                                  <th>{{ col }}</th>
+                                }
+                              </tr>
+                            </thead>
+                            <tbody>
+                              @for (row of bridgeQueryResult.rows; track $index) {
+                                <tr>
+                                  @for (col of bridgeQueryResult.columns; track col) {
+                                    <td>{{ row[col] }}</td>
+                                  }
+                                </tr>
+                              }
+                            </tbody>
+                          </table>
+                        </div>
+                      }
+                    }
+                  </div>
+                }
+
+                <!-- SUB-TAB 2: TABLE SYNC PIPELINE -->
+                @if (bridgeSubTab === 'sync') {
+                  <div class="bridge-section-body">
+                    <div class="sync-controls-bar">
+                      <div class="form-group" style="margin: 0; min-width: 170px;">
+                        <label>Sync direction</label>
+                        <select class="form-control" [(ngModel)]="bridgeSyncDirection">
+                          <option value="Forward">Forward (Source → Target)</option>
+                          <option value="Reverse">Reverse (Target → Source)</option>
+                        </select>
+                      </div>
+                      <div class="form-group" style="margin: 0; min-width: 170px;">
+                        <label>Conflict mode</label>
+                        <select class="form-control" [(ngModel)]="bridgeSyncMode">
+                          <option value="Overwrite">Overwrite (Drop &amp; Reload)</option>
+                          <option value="Upsert">Upsert by Key Column</option>
+                          <option value="Append">Append New Rows</option>
+                        </select>
+                      </div>
+                      <button class="btn btn-secondary btn-sm" (click)="addBridgeSyncMappingRow()">
+                        <app-icon name="plus" [size]="14"></app-icon>
+                        <span>Add table mapping</span>
+                      </button>
+                      <button class="btn btn-accent btn-sm" (click)="runBridgeSync()" [disabled]="isSyncingBridge">
+                        <app-icon name="repeat" [size]="14"></app-icon>
+                        <span>{{ isSyncingBridge ? 'Syncing tables...' : 'Run Bridge Sync Now' }}</span>
+                      </button>
+                    </div>
+
+                    <p class="meta-text" style="font-size: 12px; margin: 8px 0 12px;">
+                      Leave mappings empty to auto-sync all tables from source to target, or define custom table pairs below. Types are automatically converted across engines.
+                    </p>
+
+                    @if (bridgeSyncMappings.length > 0) {
+                      <div class="table-wrapper" style="border: 1px solid var(--border-hairline); border-radius: 8px; margin-bottom: 14px;">
+                        <table class="data-table">
+                          <thead>
+                            <tr>
+                              <th>Source Table</th>
+                              <th>Target Table</th>
+                              <th>Upsert Key Column</th>
+                              <th style="width: 60px;">Action</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            @for (m of bridgeSyncMappings; track $index; let i = $index) {
+                              <tr>
+                                <td>
+                                  <select class="form-control" [(ngModel)]="m.sourceTable">
+                                    @for (t of bridgeSourceTables; track t.tableName) {
+                                      <option [value]="t.tableName">{{ t.tableName }}</option>
+                                    }
+                                  </select>
+                                </td>
+                                <td><input type="text" class="form-control" [(ngModel)]="m.targetTable" placeholder="Target table name"></td>
+                                <td><input type="text" class="form-control" [(ngModel)]="m.keyColumn" placeholder="Id"></td>
+                                <td>
+                                  <button class="btn btn-ghost btn-xs" (click)="removeBridgeSyncMappingRow(i)">
+                                    <app-icon name="trash" [size]="13"></app-icon>
+                                  </button>
+                                </td>
+                              </tr>
+                            }
+                          </tbody>
+                        </table>
+                      </div>
+                    }
+
+                    @if (bridgeSyncResult) {
+                      <div class="alert-banner" [class.alert-success]="bridgeSyncResult.success" [class.alert-warning]="!bridgeSyncResult.success" style="margin-bottom: 12px;">
+                        <app-icon [name]="bridgeSyncResult.success ? 'check-circle' : 'alert-triangle'" [size]="16"></app-icon>
+                        <div>{{ bridgeSyncResult.message }}</div>
+                      </div>
+                      <div class="table-wrapper" style="border: 1px solid var(--border-hairline); border-radius: 8px;">
+                        <table class="data-table">
+                          <thead>
+                            <tr>
+                              <th>Source Table</th>
+                              <th>Target Table</th>
+                              <th>Rows Read</th>
+                              <th>Rows Written</th>
+                              <th>Status</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            @for (r of bridgeSyncResult.tableReports; track r.sourceTable) {
+                              <tr>
+                                <td class="mono">{{ r.sourceTable }}</td>
+                                <td class="mono">{{ r.targetTable }}</td>
+                                <td class="mono">{{ r.rowsRead }}</td>
+                                <td class="mono">{{ r.rowsWritten }}</td>
+                                <td>
+                                  <span class="status-pill" [class.pill-ok]="r.success" [class.pill-err]="!r.success">{{ r.message }}</span>
+                                </td>
+                              </tr>
+                            }
+                          </tbody>
+                        </table>
+                      </div>
+                    }
+                  </div>
+                }
+
+                <!-- SUB-TAB: ENTERPRISE API GATEWAY (VIRTUAL ENDPOINTS + API KEYS + SNIPPETS) -->
+                @if (bridgeSubTab === 'api') {
+                  <div class="bridge-section-body">
+                    <div class="modal-subpanel" style="margin-bottom: 16px;">
+                      <div class="action-bar-between" style="margin-bottom: 10px;">
+                        <div>
+                          <div class="modal-subpanel-title" style="margin-bottom: 2px;">Publish Virtual REST API Endpoint</div>
+                          <span class="meta-text" style="font-size: 12px;">
+                            Expose any cross-DB query as a secure REST URL (<span class="keycap">GET /api/bridge/gateway/&lt;slug&gt;</span>) with an <span class="keycap">X-API-Key</span>. External apps never need DB drivers or passwords.
+                          </span>
+                        </div>
+                      </div>
+
+                      <div style="display: grid; grid-template-columns: 1fr 1fr 120px; gap: 10px; margin-bottom: 10px;">
+                        <div class="form-group" style="margin: 0;">
+                          <label>Endpoint Name</label>
+                          <input type="text" class="form-control" [(ngModel)]="bridgeEndpointForm.name" (ngModelChange)="onBridgeEndpointNameChange()" placeholder="e.g. Customers & Tiers Feed">
+                        </div>
+                        <div class="form-group" style="margin: 0;">
+                          <label>URL Slug</label>
+                          <input type="text" class="form-control mono" [(ngModel)]="bridgeEndpointForm.slug" placeholder="customers-tiers-feed">
+                        </div>
+                        <div class="form-group" style="margin: 0;">
+                          <label>Max Rows</label>
+                          <input type="number" class="form-control" [(ngModel)]="bridgeEndpointForm.maxRows" min="1" max="50000">
+                        </div>
+                      </div>
+
+                      <div class="form-group" style="margin-bottom: 10px;">
+                        <label>Federated SQL <span class="meta-text" style="font-weight: 400;">(optional params: <span class="keycap">&#123;&#123;paramName&#125;&#125;</span> passed via query string)</span></label>
+                        <textarea class="bridge-sql-textarea mono" rows="4" [(ngModel)]="bridgeEndpointForm.federatedSql" spellcheck="false" placeholder="SELECT s.*, t.* FROM @source.Customers s JOIN @target.AccountTiers t ON s.Company = t.CompanyName"></textarea>
+                      </div>
+
+                      <div class="action-bar-between">
+                        <span class="meta-text mono" style="font-size: 11px;">
+                          Live URL preview: {{ gatewayBaseOrigin }}/api/bridge/gateway/{{ bridgeEndpointForm.slug || 'your-slug' }}
+                        </span>
+                        <div class="action-group">
+                          <button class="btn btn-secondary btn-xs" (click)="bridgeEndpointForm.federatedSql = bridgeFederatedSql">Use Federated Tab SQL</button>
+                          <button class="btn btn-accent btn-sm" (click)="saveBridgeVirtualEndpoint()" [disabled]="isSavingBridgeEndpoint">
+                            <app-icon name="plus" [size]="14"></app-icon>
+                            <span>{{ isSavingBridgeEndpoint ? 'Publishing...' : 'Publish Endpoint & Generate Key' }}</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    @if (bridgeEndpoints.length > 0) {
+                      <div style="display: grid; grid-template-columns: 300px 1fr; gap: 14px; align-items: start;">
+                        <!-- Endpoint List -->
+                        <div style="display: flex; flex-direction: column; gap: 8px;">
+                          @for (ep of bridgeEndpoints; track ep.id) {
+                            <div (click)="selectBridgeEndpoint(ep)"
+                                 style="padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border-hairline); cursor: pointer; background: var(--bg-card);"
+                                 [style.border-color]="selectedBridgeEndpoint?.id === ep.id ? 'var(--accent)' : 'var(--border-hairline)'">
+                              <div class="action-bar-between" style="margin-bottom: 4px;">
+                                <span style="font-weight: 600; font-size: 13px;">{{ ep.name }}</span>
+                                <span class="status-pill" [class.pill-ok]="ep.isEnabled" [class.pill-err]="!ep.isEnabled">
+                                  {{ ep.isEnabled ? 'Active' : 'Paused' }}
+                                </span>
+                              </div>
+                              <div class="mono meta-text" style="font-size: 11px; margin-bottom: 6px;">/gateway/{{ ep.slug }}</div>
+                              <div class="meta-text" style="font-size: 11px; display: flex; justify-content: space-between;">
+                                <span>{{ ep.hitCount }} call(s)</span>
+                                <span>{{ ep.lastExecutionMs }} ms</span>
+                              </div>
+                            </div>
+                          }
+                        </div>
+
+                        <!-- Selected Endpoint Details, API Key, Live Test & Client Code Snippets -->
+                        @if (selectedBridgeEndpoint; as ep) {
+                          <div style="border: 1px solid var(--border-hairline); border-radius: 10px; padding: 14px; background: var(--bg-card);">
+                            <div class="action-bar-between" style="margin-bottom: 12px;">
+                              <div>
+                                <div style="font-weight: 600; font-size: 15px;">{{ ep.name }}</div>
+                                <div class="meta-text mono" style="font-size: 12px; margin-top: 2px;">GET / POST {{ getBridgeGatewayUrl(ep) }}</div>
+                              </div>
+                              <div class="action-group">
+                                <button class="btn btn-secondary btn-xs" (click)="copyTextToClipboard(getBridgeGatewayUrl(ep), 'Endpoint URL')">
+                                  <app-icon name="copy" [size]="12"></app-icon>
+                                  <span>Copy URL</span>
+                                </button>
+                                <button class="btn btn-secondary btn-xs" (click)="toggleBridgeVirtualEndpoint(ep)">
+                                  {{ ep.isEnabled ? 'Pause' : 'Enable' }}
+                                </button>
+                                <button class="btn btn-ghost btn-xs" (click)="deleteBridgeVirtualEndpoint(ep)" title="Delete endpoint">
+                                  <app-icon name="trash" [size]="13"></app-icon>
+                                </button>
+                              </div>
+                            </div>
+
+                            <!-- API Key Bar -->
+                            <div style="display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 8px; background: var(--bg-page); border: 1px solid var(--border-hairline); margin-bottom: 12px;">
+                              <span class="meta-text" style="font-size: 12px; font-weight: 600;">X-API-Key:</span>
+                              <code class="mono" style="flex: 1; font-size: 12px; overflow: hidden; text-overflow: ellipsis;">
+                                {{ bridgeEndpointRevealKey ? ep.apiKey : (ep.apiKey.slice(0, 12) + '••••••••••••••••••••') }}
+                              </code>
+                              <button class="btn btn-ghost btn-xs" (click)="bridgeEndpointRevealKey = !bridgeEndpointRevealKey">
+                                {{ bridgeEndpointRevealKey ? 'Hide' : 'Reveal' }}
+                              </button>
+                              <button class="btn btn-secondary btn-xs" (click)="copyTextToClipboard(ep.apiKey, 'API Key')">
+                                <app-icon name="copy" [size]="12"></app-icon>
+                                <span>Copy Key</span>
+                              </button>
+                              <button class="btn btn-secondary btn-xs" (click)="rotateSelectedEndpointKey(ep)" title="Generate new API key">
+                                <app-icon name="refresh-cw" [size]="12"></app-icon>
+                                <span>Rotate</span>
+                              </button>
+                            </div>
+
+                            <!-- Optional Dynamic Parameter Inputs for Live Test -->
+                            @if (ep.parameters && ep.parameters.length > 0) {
+                              <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px;">
+                                @for (p of ep.parameters; track p) {
+                                  <div class="form-group" style="margin: 0; min-width: 150px;">
+                                    <label class="mono" style="font-size: 11px;">Param: {{ p }}</label>
+                                    <input type="text" class="form-control" [(ngModel)]="bridgeEndpointTestParams[p]" [placeholder]="'Enter ' + p">
+                                  </div>
+                                }
+                              </div>
+                            }
+
+                            <!-- Client Integration Code Snippets -->
+                            <div class="ddl-preview-box" style="margin-bottom: 12px;">
+                              <div class="ddl-preview-header" style="flex-wrap: wrap; gap: 6px;">
+                                <div class="action-group">
+                                  <button class="btn btn-xs" [class.btn-accent]="bridgeEndpointSnippetLang === 'curl'" [class.btn-secondary]="bridgeEndpointSnippetLang !== 'curl'" (click)="bridgeEndpointSnippetLang = 'curl'">cURL</button>
+                                  <button class="btn btn-xs" [class.btn-accent]="bridgeEndpointSnippetLang === 'csharp'" [class.btn-secondary]="bridgeEndpointSnippetLang !== 'csharp'" (click)="bridgeEndpointSnippetLang = 'csharp'">C# (.NET)</button>
+                                  <button class="btn btn-xs" [class.btn-accent]="bridgeEndpointSnippetLang === 'python'" [class.btn-secondary]="bridgeEndpointSnippetLang !== 'python'" (click)="bridgeEndpointSnippetLang = 'python'">Python</button>
+                                  <button class="btn btn-xs" [class.btn-accent]="bridgeEndpointSnippetLang === 'node'" [class.btn-secondary]="bridgeEndpointSnippetLang !== 'node'" (click)="bridgeEndpointSnippetLang = 'node'">Node.js</button>
+                                  <button class="btn btn-xs" [class.btn-accent]="bridgeEndpointSnippetLang === 'powerbi'" [class.btn-secondary]="bridgeEndpointSnippetLang !== 'powerbi'" (click)="bridgeEndpointSnippetLang = 'powerbi'">Power BI (M)</button>
+                                </div>
+                                <div class="action-group">
+                                  <button class="btn btn-secondary btn-xs" (click)="copyTextToClipboard(getEndpointSnippet(ep, bridgeEndpointSnippetLang), 'Client snippet')">
+                                    <app-icon name="copy" [size]="12"></app-icon>
+                                    <span>Copy Code</span>
+                                  </button>
+                                  <button class="btn btn-accent btn-xs" (click)="testSelectedBridgeEndpoint()" [disabled]="isTestingBridgeEndpoint">
+                                    <app-icon name="play" [size]="12"></app-icon>
+                                    <span>{{ isTestingBridgeEndpoint ? 'Calling...' : 'Test Live Endpoint' }}</span>
+                                  </button>
+                                </div>
+                              </div>
+                              <pre class="code-preview sql-code-dark" style="margin: 0; font-size: 12px;">{{ getEndpointSnippet(ep, bridgeEndpointSnippetLang) }}</pre>
+                            </div>
+
+                            <!-- Live Gateway Test Response -->
+                            @if (bridgeEndpointTestResult; as res) {
+                              <div class="alert-banner" [class.alert-success]="res.success" [class.alert-danger]="!res.success" style="margin-bottom: 8px;">
+                                <app-icon [name]="res.success ? 'check-circle' : 'alert-circle'" [size]="16"></app-icon>
+                                <div>
+                                  @if (res.success) {
+                                    <strong>HTTP 200 OK</strong> — Returned {{ res.rowsReturned }} row(s) across {{ res.sourceEngine }} ↔ {{ res.targetEngine }} in {{ res.totalDurationMs }} ms.
+                                  } @else {
+                                    <strong>Error:</strong> {{ res.errorMessage }}
+                                  }
+                                </div>
+                              </div>
+                              @if (res.success && res.data.length > 0) {
+                                <pre class="code-preview sql-code-dark" style="max-height: 220px; overflow: auto; font-size: 11px; border-radius: 8px;">{{ res.data.slice(0, 5) | json }}</pre>
+                              }
+                            }
+                          </div>
+                        }
+                      </div>
+                    } @else {
+                      <div class="empty-state-box" style="padding: 28px;">
+                        <span class="meta-text">No published virtual endpoints yet for this bridge. Fill out the form above or click <strong>Publish as API Endpoint</strong> from Live Federated Query.</span>
+                      </div>
+                    }
+                  </div>
+                }
+
+                <!-- SUB-TAB: AUTOMATIC SCHEDULED SYNC (CRON) & WEBHOOKS -->
+                @if (bridgeSubTab === 'schedules') {
+                  <div class="bridge-section-body">
+                    <div class="modal-subpanel" style="margin-bottom: 16px;">
+                      <div class="modal-subpanel-title" style="margin-bottom: 8px;">Create Auto-Sync Schedule &amp; Webhook Trigger</div>
+
+                      <div style="display: grid; grid-template-columns: 1.3fr 1fr 1fr 1fr; gap: 10px; margin-bottom: 10px;">
+                        <div class="form-group" style="margin: 0;">
+                          <label>Schedule Name</label>
+                          <input type="text" class="form-control" [(ngModel)]="bridgeScheduleForm.name" placeholder="e.g. Hourly ERP to Analytics Sync">
+                        </div>
+                        <div class="form-group" style="margin: 0;">
+                          <label>Direction</label>
+                          <select class="form-control" [(ngModel)]="bridgeScheduleForm.direction">
+                            <option value="Forward">Forward (Source → Target)</option>
+                            <option value="Reverse">Reverse (Target → Source)</option>
+                          </select>
+                        </div>
+                        <div class="form-group" style="margin: 0;">
+                          <label>Conflict Mode</label>
+                          <select class="form-control" [(ngModel)]="bridgeScheduleForm.syncMode">
+                            <option value="Upsert">Upsert by Key</option>
+                            <option value="Overwrite">Overwrite (Drop &amp; Reload)</option>
+                            <option value="Append">Append New Rows</option>
+                          </select>
+                        </div>
+                        <div class="form-group" style="margin: 0;">
+                          <label>Run Frequency</label>
+                          <select class="form-control" [(ngModel)]="bridgeScheduleForm.intervalMinutes">
+                            <option [ngValue]="1">Every 1 minute</option>
+                            <option [ngValue]="5">Every 5 minutes</option>
+                            <option [ngValue]="15">Every 15 minutes</option>
+                            <option [ngValue]="30">Every 30 minutes</option>
+                            <option [ngValue]="60">Every 1 hour</option>
+                            <option [ngValue]="360">Every 6 hours</option>
+                            <option [ngValue]="1440">Daily (24 hours)</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <div style="display: grid; grid-template-columns: 1.8fr 1fr; gap: 10px; margin-bottom: 10px;">
+                        <div class="form-group" style="margin: 0;">
+                          <label>Webhook Callback URL <span class="meta-text" style="font-weight: 400;">(POST JSON after every sync)</span></label>
+                          <input type="text" class="form-control mono" [(ngModel)]="bridgeScheduleForm.webhookUrl" placeholder="https://your-app.company.com/webhooks/db-sync">
+                        </div>
+                        <div class="form-group" style="margin: 0;">
+                          <label>HMAC-SHA256 Signing Secret <span class="meta-text" style="font-weight: 400;">(optional)</span></label>
+                          <input type="text" class="form-control mono" [(ngModel)]="bridgeScheduleForm.webhookSecret" placeholder="whsec_...">
+                        </div>
+                      </div>
+
+                      <div class="action-bar-between" style="flex-wrap: wrap; gap: 8px;">
+                        <label style="display: flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer;">
+                          <input type="checkbox" [(ngModel)]="bridgeScheduleForm.notifyOnFailureOnly">
+                          <span>Send webhook on failures only</span>
+                        </label>
+                        <div class="action-group">
+                          <button class="btn btn-ghost btn-xs" (click)="useBuiltInWebhookEchoUrl()">Use built-in test receiver</button>
+                          <button class="btn btn-secondary btn-xs" (click)="testBridgeWebhookUrl()" [disabled]="isTestingWebhook">
+                            <app-icon name="play" [size]="12"></app-icon>
+                            <span>{{ isTestingWebhook ? 'Sending...' : 'Test Webhook' }}</span>
+                          </button>
+                          <button class="btn btn-accent btn-sm" (click)="saveBridgeSchedule()" [disabled]="isSavingBridgeSchedule">
+                            <app-icon name="plus" [size]="14"></app-icon>
+                            <span>{{ isSavingBridgeSchedule ? 'Saving...' : 'Create Auto-Sync Schedule' }}</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      @if (webhookTestResult; as wh) {
+                        <div class="alert-banner" [class.alert-success]="wh.success" [class.alert-danger]="!wh.success" style="margin-top: 10px;">
+                          <app-icon [name]="wh.success ? 'check-circle' : 'alert-circle'" [size]="15"></app-icon>
+                          <div style="font-size: 12px;">
+                            <strong>{{ wh.message }}</strong> ({{ wh.durationMs }} ms)
+                            @if (wh.responseSnippet) {
+                              <span class="mono" style="margin-left: 8px; opacity: 0.85;">{{ wh.responseSnippet }}</span>
+                            }
+                          </div>
+                        </div>
+                      }
+                    </div>
+
+                    <!-- Active Schedules Table -->
+                    @if (bridgeSchedules.length > 0) {
+                      <div style="font-weight: 600; font-size: 13px; margin-bottom: 8px;">Configured Auto-Sync Schedules</div>
+                      <div class="table-wrapper" style="border: 1px solid var(--border-hairline); border-radius: 8px; margin-bottom: 16px;">
+                        <table class="data-table">
+                          <thead>
+                            <tr>
+                              <th>Schedule</th>
+                              <th>Mode / Cadence</th>
+                              <th>Webhook</th>
+                              <th>Last Run</th>
+                              <th>Next Run</th>
+                              <th>Actions</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            @for (sch of bridgeSchedules; track sch.id) {
+                              <tr>
+                                <td>
+                                  <div style="font-weight: 600;">{{ sch.name }}</div>
+                                  <span class="status-pill" [class.pill-ok]="sch.isEnabled" [class.pill-err]="!sch.isEnabled">
+                                    {{ sch.isEnabled ? 'Armed' : 'Paused' }}
+                                  </span>
+                                </td>
+                                <td>
+                                  <div>{{ sch.syncMode }} ({{ sch.direction }})</div>
+                                  <div class="meta-text" style="font-size: 11px;">{{ formatIntervalHuman(sch.intervalMinutes) }} · {{ sch.totalRuns }} runs</div>
+                                </td>
+                                <td class="mono" style="font-size: 11px; max-width: 200px; overflow: hidden; text-overflow: ellipsis;">
+                                  {{ sch.webhookUrl || 'None' }}
+                                </td>
+                                <td>
+                                  <div>
+                                    <span class="status-pill" [class.pill-ok]="sch.lastRunStatus === 'Succeeded'" [class.pill-err]="sch.lastRunStatus === 'Failed'">
+                                      {{ sch.lastRunStatus }}
+                                    </span>
+                                  </div>
+                                  <div class="meta-text" style="font-size: 11px;">{{ sch.lastRowsSynced }} rows · {{ sch.lastDurationMs }}ms</div>
+                                </td>
+                                <td class="mono" style="font-size: 11px;">{{ sch.nextRunAt | date:'short' }}</td>
+                                <td>
+                                  <div class="action-group">
+                                    <button class="btn btn-accent btn-xs" (click)="runBridgeScheduleNow(sch)" [disabled]="runningScheduleId === sch.id">
+                                      {{ runningScheduleId === sch.id ? 'Running...' : 'Run Now' }}
+                                    </button>
+                                    <button class="btn btn-secondary btn-xs" (click)="toggleBridgeSchedule(sch)">
+                                      {{ sch.isEnabled ? 'Pause' : 'Resume' }}
+                                    </button>
+                                    <button class="btn btn-ghost btn-xs" (click)="deleteBridgeSchedule(sch)">
+                                      <app-icon name="trash" [size]="13"></app-icon>
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            }
+                          </tbody>
+                        </table>
+                      </div>
+                    }
+
+                    <!-- Run & Webhook Delivery Log -->
+                    <div class="action-bar-between" style="margin-bottom: 8px;">
+                      <span style="font-weight: 600; font-size: 13px;">Sync Execution &amp; Webhook Delivery Log</span>
+                      <button class="btn btn-ghost btn-xs" (click)="loadBridgeSchedules()">
+                        <app-icon name="refresh-cw" [size]="12"></app-icon>
+                        <span>Refresh Log</span>
+                      </button>
+                    </div>
+                    @if (bridgeScheduleRuns.length > 0) {
+                      <div class="table-wrapper" style="border: 1px solid var(--border-hairline); border-radius: 8px; max-height: 280px;">
+                        <table class="data-table">
+                          <thead>
+                            <tr>
+                              <th>Time</th>
+                              <th>Trigger</th>
+                              <th>Status</th>
+                              <th>Rows</th>
+                              <th>Duration</th>
+                              <th>Webhook Delivery</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            @for (run of bridgeScheduleRuns; track run.id) {
+                              <tr>
+                                <td class="mono" style="font-size: 11px;">{{ run.startedAt | date:'short' }}</td>
+                                <td><span class="keycap">{{ run.triggerType }}</span></td>
+                                <td>
+                                  <span class="status-pill" [class.pill-ok]="run.status === 'Succeeded'" [class.pill-err]="run.status === 'Failed'">
+                                    {{ run.status }}
+                                  </span>
+                                </td>
+                                <td class="mono">{{ run.rowsSynced }}</td>
+                                <td class="mono">{{ run.durationMs }} ms</td>
+                                <td style="font-size: 12px;">
+                                  @if (run.webhookSent) {
+                                    <span class="status-pill pill-ok">HTTP {{ run.webhookStatusCode }}</span>
+                                  } @else if (run.webhookMessage) {
+                                    <span class="status-pill pill-err">{{ run.webhookMessage }}</span>
+                                  } @else {
+                                    <span class="meta-text">—</span>
+                                  }
+                                </td>
+                              </tr>
+                            }
+                          </tbody>
+                        </table>
+                      </div>
+                    } @else {
+                      <div class="empty-state-box" style="padding: 20px;">
+                        <span class="meta-text">No scheduled runs recorded yet. Create a schedule above and click <strong>Run Now</strong> or wait for the automatic background scheduler.</span>
+                      </div>
+                    }
+                  </div>
+                }
+
+                <!-- SUB-TAB 3: NATIVE GATEWAY / LINKED SERVER DDL -->
+                @if (bridgeSubTab === 'native') {
+                  <div class="bridge-section-body">
+                    @if (bridgeNativeScript) {
+                      <div style="margin-bottom: 14px;">
+                        <h4 style="font-size: 15px; font-weight: 600;">{{ bridgeNativeScript.architectureTitle }}</h4>
+                        <p class="meta-text" style="margin-top: 4px;">{{ bridgeNativeScript.summary }}</p>
+                      </div>
+
+                      <div class="ddl-preview-box">
+                        <div class="ddl-preview-header">
+                          <span style="font-weight: 600;">{{ bridgeNativeScript.primaryScriptTitle }}</span>
+                          <button class="btn btn-secondary btn-xs" (click)="copyTextToClipboard(bridgeNativeScript.primaryScript, 'Primary script')">
+                            <app-icon name="copy" [size]="12"></app-icon>
+                            <span>Copy SQL</span>
+                          </button>
+                        </div>
+                        <pre class="code-preview sql-code-dark">{{ bridgeNativeScript.primaryScript }}</pre>
+                      </div>
+
+                      <div class="ddl-preview-box" style="margin-top: 14px;">
+                        <div class="ddl-preview-header">
+                          <span style="font-weight: 600;">{{ bridgeNativeScript.alternativeScriptTitle }}</span>
+                          <button class="btn btn-secondary btn-xs" (click)="copyTextToClipboard(bridgeNativeScript.alternativeScript, 'Alternative script')">
+                            <app-icon name="copy" [size]="12"></app-icon>
+                            <span>Copy SQL</span>
+                          </button>
+                        </div>
+                        <pre class="code-preview sql-code-dark">{{ bridgeNativeScript.alternativeScript }}</pre>
+                      </div>
+
+                      @if (bridgeNativeScript.prerequisites.length > 0) {
+                        <div class="modal-subpanel" style="margin-top: 14px;">
+                          <div class="modal-subpanel-title">Architecture Notes &amp; Prerequisites</div>
+                          <ul style="padding-left: 18px; font-size: 13px; color: var(--text-secondary); display: flex; flex-direction: column; gap: 6px;">
+                            @for (p of bridgeNativeScript.prerequisites; track p) {
+                              <li>{{ p }}</li>
+                            }
+                          </ul>
+                        </div>
+                      }
+                    }
+                  </div>
+                }
+              } @else {
+                <div class="empty-state-box" style="padding: 48px;">
+                  <app-icon name="link" [size]="32"></app-icon>
+                  <h3 style="margin-top: 12px;">Select or create a Database Bridge</h3>
+                  <p class="meta-text" style="max-width: 480px; margin: 8px auto 16px;">
+                    Bridge any two database engines (Oracle ↔ MS SQL Server, PostgreSQL ↔ MySQL, SQLite ↔ MongoDB) for real-time federated SQL queries, live table synchronization, and native enterprise gateway scripts.
+                  </p>
+                  <button class="btn btn-accent btn-sm" (click)="openNewBridgeModal()">
+                    <app-icon name="plus" [size]="14"></app-icon>
+                    <span>Create DB Bridge</span>
+                  </button>
+                </div>
+              }
+            </div>
+          </div>
+        </div>
+      }
+
+      <!-- ======================================================================= -->
+      <!-- TAB: UNIVERSAL ANY-TO-ANY DATA MIGRATION ENGINE                         -->
+      <!-- ======================================================================= -->
+      @if (activeTab === 'migration') {
+        <div class="tab-content migration-workspace">
+          <div class="workspace-header-row">
+            <div>
+              <h2 class="section-heading">Universal All-to-All Data Migration</h2>
+              <p class="meta-text">Migrate schemas and data seamlessly between ANY database engine: MS SQL Server, PostgreSQL, MySQL, Oracle, SQLite, and MongoDB — with automatic cross-dialect data type translation.</p>
+            </div>
+            <button class="btn btn-secondary btn-sm" (click)="loadMigrationHistory()">
+              <app-icon name="refresh" [size]="14"></app-icon>
+              <span>Refresh history</span>
+            </button>
+          </div>
+
+          <!-- STEP 1: ENDPOINT & OPTIONS CARD -->
+          <div class="mig-config-card">
+            <div class="mig-endpoints-row">
+              <div class="mig-endpoint-box">
+                <div class="mig-endpoint-label">
+                  <span>1. Source Database (Read From)</span>
+                  @if (getConnectionById(migSourceConnId); as sc) {
+                    <span class="db-tag" [ngClass]="getDbTypeTagClass(sc.databaseType)">{{ getDbTypeName(sc.databaseType) }}</span>
+                  }
+                </div>
+                <div class="form-row">
+                  <div class="form-group" style="margin: 0;">
+                    <label>Source Connection</label>
+                    <select class="form-control" [ngModel]="migSourceConnId" (ngModelChange)="onMigSourceConnChange($event)">
+                      @for (c of connections; track c.id) {
+                        <option [value]="c.id">{{ c.name }} ({{ getDbTypeName(c.databaseType) }})</option>
+                      }
+                    </select>
+                  </div>
+                  <div class="form-group" style="margin: 0;">
+                    <label style="display: flex; justify-content: space-between; align-items: center;">
+                      <span>Source Database ({{ migSourceDbs.length }})</span>
+                      <button type="button" class="btn btn-ghost btn-xs" style="padding: 0 4px; height: 18px;" (click)="onMigSourceConnChange()" title="Reload databases">
+                        <app-icon name="refresh" [size]="12"></app-icon>
+                      </button>
+                    </label>
+                    <select class="form-control" [(ngModel)]="migSourceDb">
+                      @for (db of migSourceDbs; track db) {
+                        <option [value]="db">{{ getShortDbName(db) }}</option>
+                      }
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              <div class="mig-arrow-divider">
+                <app-icon name="arrow-right" [size]="20"></app-icon>
+              </div>
+
+              <div class="mig-endpoint-box">
+                <div class="mig-endpoint-label">
+                  <span>2. Target Database (Migrate Into)</span>
+                  @if (getConnectionById(migTargetConnId); as tc) {
+                    <span class="db-tag" [ngClass]="getDbTypeTagClass(tc.databaseType)">{{ getDbTypeName(tc.databaseType) }}</span>
+                  }
+                </div>
+                <div class="form-row">
+                  <div class="form-group" style="margin: 0;">
+                    <label>Target Connection</label>
+                    <select class="form-control" [ngModel]="migTargetConnId" (ngModelChange)="onMigTargetConnChange($event)">
+                      @for (c of connections; track c.id) {
+                        <option [value]="c.id">{{ c.name }} ({{ getDbTypeName(c.databaseType) }})</option>
+                      }
+                    </select>
+                  </div>
+                  <div class="form-group" style="margin: 0;">
+                    <label style="display: flex; justify-content: space-between; align-items: center;">
+                      <span>Target Database ({{ migTargetDbs.length }})</span>
+                      <span style="display: inline-flex; align-items: center; gap: 4px;">
+                        <button type="button" class="btn btn-secondary btn-xs" style="padding: 0 6px; height: 20px; font-size: 11px;" (click)="openMigNewTargetDb()" title="Create a new database on target server">
+                          <app-icon name="plus" [size]="11"></app-icon>
+                          <span>New DB</span>
+                        </button>
+                        <button type="button" class="btn btn-ghost btn-xs" style="padding: 0 4px; height: 20px;" (click)="onMigTargetConnChange()" title="Reload databases">
+                          <app-icon name="refresh" [size]="12"></app-icon>
+                        </button>
+                      </span>
+                    </label>
+                    <select class="form-control" [(ngModel)]="migTargetDb">
+                      @for (db of migTargetDbs; track db) {
+                        <option [value]="db">{{ getShortDbName(db) }}</option>
+                      }
+                    </select>
+                  </div>
+                </div>
+                @if (migShowNewDbInput) {
+                  <div style="display: flex; align-items: center; gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border-hairline);">
+                    <input type="text"
+                           class="form-control mono"
+                           style="height: 30px; font-size: 12px;"
+                           [(ngModel)]="migNewTargetDbName"
+                           placeholder="New database name (e.g. Adtech_Technical_Portal)">
+                    <button type="button" class="btn btn-accent btn-xs" style="white-space: nowrap;" (click)="createMigTargetDatabase()" [disabled]="isCreatingTargetDb">
+                      {{ isCreatingTargetDb ? 'Creating...' : 'Create DB' }}
+                    </button>
+                    <button type="button" class="btn btn-ghost btn-xs" (click)="migShowNewDbInput = false">Cancel</button>
+                  </div>
+                }
+              </div>
+            </div>
+
+            <!-- MIGRATION SCOPE PRESETS (1-CLICK FULL OR CUSTOM SELECTION) -->
+            <div style="margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border-hairline);">
+              <div style="font-size: 12px; font-weight: 600; color: var(--text-primary); margin-bottom: 8px;">
+                What to Migrate (Choose a Preset or Customize Objects)
+              </div>
+              <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 10px;">
+                <button type="button"
+                        (click)="applyMigrationScopePreset('schema_only')"
+                        style="text-align: left; padding: 9px 11px; border-radius: 8px; cursor: pointer; background: var(--bg-page); border: 1.5px solid var(--border-hairline);"
+                        [style.border-color]="migScopePreset === 'schema_only' ? 'var(--accent)' : 'var(--border-hairline)'"
+                        [style.background]="migScopePreset === 'schema_only' ? 'var(--accent-soft)' : 'var(--bg-page)'">
+                  <div style="font-weight: 600; font-size: 12px; color: var(--text-primary);">1. Schema Only</div>
+                  <div class="meta-text" style="font-size: 11px; margin-top: 2px;">Tables, PKs, FKs &amp; Indexes (no rows)</div>
+                </button>
+                <button type="button"
+                        (click)="applyMigrationScopePreset('schema_data')"
+                        style="text-align: left; padding: 9px 11px; border-radius: 8px; cursor: pointer; background: var(--bg-page); border: 1.5px solid var(--border-hairline);"
+                        [style.border-color]="migScopePreset === 'schema_data' ? 'var(--accent)' : 'var(--border-hairline)'"
+                        [style.background]="migScopePreset === 'schema_data' ? 'var(--accent-soft)' : 'var(--bg-page)'">
+                  <div style="font-weight: 600; font-size: 12px; color: var(--text-primary);">2. Schema + Data</div>
+                  <div class="meta-text" style="font-size: 11px; margin-top: 2px;">Tables, FKs &amp; All Data Rows</div>
+                </button>
+                <button type="button"
+                        (click)="applyMigrationScopePreset('schema_data_views')"
+                        style="text-align: left; padding: 9px 11px; border-radius: 8px; cursor: pointer; background: var(--bg-page); border: 1.5px solid var(--border-hairline);"
+                        [style.border-color]="migScopePreset === 'schema_data_views' ? 'var(--accent)' : 'var(--border-hairline)'"
+                        [style.background]="migScopePreset === 'schema_data_views' ? 'var(--accent-soft)' : 'var(--bg-page)'">
+                  <div style="font-weight: 600; font-size: 12px; color: var(--text-primary);">3. Schema + Data + Views</div>
+                  <div class="meta-text" style="font-size: 11px; margin-top: 2px;">Tables, Data, FKs, Indexes &amp; Views</div>
+                </button>
+                <button type="button"
+                        (click)="applyMigrationScopePreset('everything')"
+                        style="text-align: left; padding: 9px 11px; border-radius: 8px; cursor: pointer; background: var(--bg-page); border: 1.5px solid var(--border-hairline);"
+                        [style.border-color]="migScopePreset === 'everything' ? 'var(--accent)' : 'var(--border-hairline)'"
+                        [style.background]="migScopePreset === 'everything' ? 'var(--accent-soft)' : 'var(--bg-page)'">
+                  <div style="font-weight: 600; font-size: 12px; color: var(--text-primary);">4. Everything (Select All)</div>
+                  <div class="meta-text" style="font-size: 11px; margin-top: 2px;">Schema, Data, FKs, Indexes, Views, SPs, Functions &amp; Triggers</div>
+                </button>
+              </div>
+
+              <!-- GRANULAR OBJECT CHECKBOXES -->
+              <div style="display: flex; flex-wrap: wrap; gap: 14px; align-items: center; margin-bottom: 10px;">
+                <label class="checkbox-inline">
+                  <input type="checkbox" [(ngModel)]="migMigrateSchema" (ngModelChange)="onMigrationScopeCheckboxChange()">
+                  <span>Tables Schema</span>
+                </label>
+                <label class="checkbox-inline">
+                  <input type="checkbox" [(ngModel)]="migMigrateData" (ngModelChange)="onMigrationScopeCheckboxChange()">
+                  <span>Data Rows</span>
+                </label>
+                <label class="checkbox-inline">
+                  <input type="checkbox" [(ngModel)]="migMigrateForeignKeys" (ngModelChange)="onMigrationScopeCheckboxChange()">
+                  <span>Foreign Keys</span>
+                </label>
+                <label class="checkbox-inline">
+                  <input type="checkbox" [(ngModel)]="migMigrateIndexes" (ngModelChange)="onMigrationScopeCheckboxChange()">
+                  <span>Indexes</span>
+                </label>
+                <label class="checkbox-inline">
+                  <input type="checkbox" [(ngModel)]="migMigrateViews" (ngModelChange)="onMigrationScopeCheckboxChange()">
+                  <span>Views</span>
+                </label>
+                <label class="checkbox-inline">
+                  <input type="checkbox" [(ngModel)]="migMigrateStoredProcedures" (ngModelChange)="onMigrationScopeCheckboxChange()">
+                  <span>Stored Procedures</span>
+                </label>
+                <label class="checkbox-inline">
+                  <input type="checkbox" [(ngModel)]="migMigrateFunctions" (ngModelChange)="onMigrationScopeCheckboxChange()">
+                  <span>Functions</span>
+                </label>
+                <label class="checkbox-inline">
+                  <input type="checkbox" [(ngModel)]="migMigrateTriggers" (ngModelChange)="onMigrationScopeCheckboxChange()">
+                  <span>Triggers</span>
+                </label>
+              </div>
+            </div>
+
+            <div class="mig-options-strip" style="margin-top: 4px; padding-top: 10px;">
+              <label class="checkbox-inline">
+                <input type="checkbox" [(ngModel)]="migContinueOnError">
+                <span>Continue on error</span>
+              </label>
+              <div class="mig-inline-select">
+                <span>Conflict mode:</span>
+                <select class="form-control" style="width: auto; height: 30px; font-size: 12px;" [(ngModel)]="migConflictMode">
+                  <option value="DropAndRecreate">Drop &amp; Recreate</option>
+                  <option value="CreateIfNotExists">Create If Not Exists</option>
+                  <option value="TruncateAndLoad">Truncate &amp; Load</option>
+                  <option value="AppendOnly">Append Only</option>
+                </select>
+              </div>
+              <div class="mig-inline-select">
+                <span>Batch size:</span>
+                <input type="number" class="form-control" style="width: 82px; height: 30px; font-size: 12px;" [(ngModel)]="migBatchSize" min="10" max="5000">
+              </div>
+              <button class="btn btn-accent btn-sm" style="margin-left: auto;" (click)="analyzeMigrationPlan()" [disabled]="isPlanningMigration">
+                <app-icon name="search" [size]="14"></app-icon>
+                <span>{{ isPlanningMigration ? 'Inspecting full database...' : 'Analyze & Build Migration Plan' }}</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- STEP 2: MIGRATION PLAN & TYPE MAPPING PREVIEW -->
+          @if (migPlan && migPlan.success) {
+            <div class="mig-plan-card">
+              <div class="action-bar-between" style="margin-bottom: 12px;">
+                <div>
+                  <h3 style="font-size: 15px; font-weight: 600;">
+                    Migration Plan: {{ migPlan.sourceEngine }} → {{ migPlan.targetEngine }}
+                  </h3>
+                  <div class="meta-text" style="font-size: 12px;">
+                    {{ selectedMigrationTablesCount }}/{{ migPlan.totalTables }} tables · ~{{ migPlan.totalEstimatedRows | number }} rows
+                    · {{ migPlan.foreignKeysCount || 0 }} FKs
+                    · {{ migPlan.indexesCount || 0 }} indexes
+                    · {{ migPlan.viewsCount || 0 }} views
+                    · {{ migPlan.storedProceduresCount || 0 }} SPs
+                    · {{ migPlan.functionsCount || 0 }} functions
+                    · {{ migPlan.triggersCount || 0 }} triggers
+                  </div>
+                </div>
+                <div class="action-group">
+                  <button class="btn btn-secondary btn-xs" (click)="toggleAllMigrationTables(true); toggleAllMigrationObjects(true);">Select all</button>
+                  <button class="btn btn-secondary btn-xs" (click)="toggleAllMigrationTables(false); toggleAllMigrationObjects(false);">Clear</button>
+                  <button class="btn btn-secondary btn-xs" (click)="migShowDdlPreview = !migShowDdlPreview">
+                    <app-icon name="code" [size]="13"></app-icon>
+                    <span>{{ migShowDdlPreview ? 'Hide DDL' : 'Preview Target DDL' }}</span>
+                  </button>
+                  <button class="btn btn-secondary btn-xs" (click)="downloadMigrationDdl(migPlan.fullMigrationScriptPreview, 'migration_plan.sql')">
+                    <app-icon name="download" [size]="13"></app-icon>
+                    <span>Download DDL</span>
+                  </button>
+                  <button class="btn btn-accent btn-sm" (click)="executeMigrationJob()" [disabled]="isExecutingMigration || (selectedMigrationTablesCount === 0 && selectedMigrationObjectsCount === 0)">
+                    <app-icon name="play" [size]="14"></app-icon>
+                    <span>{{ isExecutingMigration ? 'Migrating...' : ('Execute Migration (' + selectedMigrationTablesCount + ' tables' + (selectedMigrationObjectsCount > 0 ? ', ' + selectedMigrationObjectsCount + ' objects' : '') + ')') }}</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- PLAN OBJECT TABS (TABLES vs VIEWS / INDEXES / SPs / FUNCTIONS / TRIGGERS) -->
+              @if (migPlan.objects && migPlan.objects.length > 0) {
+                <div class="subtabs-strip" style="margin-bottom: 12px;">
+                  <button class="subtab-pill" [class.active]="migPlanTab === 'tables'" (click)="migPlanTab = 'tables'">
+                    <span>Tables ({{ selectedMigrationTablesCount }}/{{ migPlan.totalTables }})</span>
+                  </button>
+                  <button class="subtab-pill" [class.active]="migPlanTab === 'objects'" (click)="migPlanTab = 'objects'">
+                    <span>Views, Indexes, SPs, Functions &amp; Triggers ({{ selectedMigrationObjectsCount }}/{{ migPlan.objects.length }})</span>
+                  </button>
+                </div>
+              }
+
+              @if (migPlan.globalWarnings.length > 0) {
+                <div class="alert-banner alert-warning" style="margin-bottom: 12px;">
+                  <app-icon name="alert-triangle" [size]="16"></app-icon>
+                  <div>
+                    @for (w of migPlan.globalWarnings; track w) {
+                      <div>{{ w }}</div>
+                    }
+                  </div>
+                </div>
+              }
+
+              @if (migShowDdlPreview) {
+                <div class="ddl-preview-box" style="margin-bottom: 14px;">
+                  <div class="ddl-preview-header">
+                    <span>Auto-Translated {{ migPlan.targetEngine }} DDL Script</span>
+                    <button class="btn btn-secondary btn-xs" (click)="copyTextToClipboard(migPlan.fullMigrationScriptPreview, 'Migration DDL')">Copy DDL</button>
+                  </div>
+                  <pre class="code-preview sql-code-dark" style="max-height: 260px; overflow: auto;">{{ migPlan.fullMigrationScriptPreview }}</pre>
+                </div>
+              }
+
+              @if (migPlanTab === 'tables' || !migPlan.objects || migPlan.objects.length === 0) {
+              <div class="table-wrapper" style="border: 1px solid var(--border-hairline); border-radius: 8px;">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th style="width: 44px;">Use</th>
+                      <th>Source Table ({{ migPlan.sourceEngine }})</th>
+                      <th>Target Table Name ({{ migPlan.targetEngine }})</th>
+                      <th>Columns</th>
+                      <th>Est. Rows</th>
+                      <th>Type Mapping</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    @for (tbl of migPlan.tables; track tbl.sourceTable) {
+                      <tr>
+                        <td><input type="checkbox" [(ngModel)]="tbl.selected"></td>
+                        <td class="mono" style="font-weight: 500;">{{ tbl.sourceTable }}</td>
+                        <td>
+                          <input type="text" class="form-control" style="height: 28px; font-size: 12px;" [(ngModel)]="tbl.targetTable">
+                        </td>
+                        <td class="mono">{{ tbl.columns.length }}</td>
+                        <td class="mono">{{ tbl.estimatedRows }}</td>
+                        <td>
+                          <button class="btn btn-ghost btn-xs" (click)="tbl.expanded = !tbl.expanded">
+                            <app-icon [name]="tbl.expanded ? 'chevron-down' : 'chevron-right'" [size]="13"></app-icon>
+                            <span>{{ tbl.expanded ? 'Hide types' : 'Inspect column types' }}</span>
+                          </button>
+                        </td>
+                      </tr>
+                      @if (tbl.expanded) {
+                        <tr>
+                          <td colspan="6" style="background: var(--bg-page); padding: 12px;">
+                            <div class="mapping-subgrid">
+                              @for (c of tbl.columns; track c.sourceColumn) {
+                                <div class="mapping-chip">
+                                  <span class="mono" style="font-weight: 600;">{{ c.sourceColumn }}</span>
+                                  <span class="keycap">{{ c.sourceDataType }}</span>
+                                  <app-icon name="arrow-right" [size]="11"></app-icon>
+                                  <span class="keycap" style="background: var(--accent-soft); color: var(--accent); border-color: var(--accent-border);">{{ c.targetDataType }}</span>
+                                  @if (c.isPrimaryKey) { <span class="keycap">PK</span> }
+                                </div>
+                              }
+                            </div>
+                          </td>
+                        </tr>
+                      }
+                    }
+                  </tbody>
+                </table>
+              </div>
+              } @else {
+              <div class="table-wrapper" style="border: 1px solid var(--border-hairline); border-radius: 8px;">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th style="width: 44px;">Use</th>
+                      <th>Object Type</th>
+                      <th>Name</th>
+                      <th>Parent Table</th>
+                      <th>Translation Notes</th>
+                      <th>DDL</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    @for (obj of migPlan.objects; track obj.objectType + '_' + obj.name) {
+                      <tr>
+                        <td><input type="checkbox" [(ngModel)]="obj.selected"></td>
+                        <td><span class="keycap">{{ obj.objectType }}</span></td>
+                        <td class="mono" style="font-weight: 500;">{{ obj.name }}</td>
+                        <td class="mono">{{ obj.parentTable || '—' }}</td>
+                        <td style="font-size: 11px; color: var(--text-secondary);">{{ obj.warning || 'Ready for direct execution' }}</td>
+                        <td>
+                          <button class="btn btn-ghost btn-xs" (click)="obj.expanded = !obj.expanded">
+                            <app-icon [name]="obj.expanded ? 'chevron-down' : 'chevron-right'" [size]="13"></app-icon>
+                            <span>{{ obj.expanded ? 'Hide SQL' : 'Inspect SQL' }}</span>
+                          </button>
+                        </td>
+                      </tr>
+                      @if (obj.expanded) {
+                        <tr>
+                          <td colspan="6" style="background: var(--bg-page); padding: 10px;">
+                            <pre class="code-preview sql-code-dark" style="margin: 0; max-height: 200px; overflow: auto; font-size: 11px;">{{ obj.translatedTargetDdl }}</pre>
+                          </td>
+                        </tr>
+                      }
+                    }
+                  </tbody>
+                </table>
+              </div>
+              }
+            </div>
+          }
+
+          <!-- LIVE REAL-TIME PROGRESS, TIMER & ETA CARD -->
+          @if (migLiveProgress && (isExecutingMigration || !migExecResult)) {
+            <div class="mig-plan-card mig-live-progress-card">
+              <div class="action-bar-between" style="margin-bottom: 12px;">
+                <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                  <span class="status-dot" [style.background-color]="migLiveProgress.status === 'Running' ? 'var(--accent)' : (migLiveProgress.status === 'Completed' ? 'var(--positive)' : 'var(--warning)')"></span>
+                  <h3 style="font-size: 15px; font-weight: 600;">
+                    Live Migration: {{ migLiveProgress.sourceEngine }} → {{ migLiveProgress.targetEngine }}
+                  </h3>
+                  <span class="schema-scan-badge">{{ migLiveProgress.status }}</span>
+                  @if (hubConnected && migLiveProgress.status === 'Running') {
+                    <span class="schema-scan-badge">SignalR Live</span>
+                  }
+                </div>
+                @if (isExecutingMigration) {
+                  <button class="btn btn-secondary btn-xs" (click)="cancelActiveMigration()">
+                    <app-icon name="x" [size]="13"></app-icon>
+                    <span>Cancel Migration</span>
+                  </button>
+                }
+              </div>
+
+              <!-- PROGRESS BAR -->
+              <div class="mig-progress-track">
+                <div class="mig-progress-fill" [style.width.%]="migLiveProgress.percentComplete"></div>
+              </div>
+
+              <div class="action-bar-between" style="margin: 8px 0 14px; font-size: 12px;">
+                <span class="mono" style="color: var(--text-primary); font-weight: 500;">
+                  {{ migLiveProgress.currentTable ? ('Active table: ' + migLiveProgress.currentTable) : migLiveProgress.message }}
+                </span>
+                <span class="mono" style="color: var(--accent); font-weight: 600;">
+                  {{ migLiveProgress.percentComplete | number:'1.1-1' }}%
+                </span>
+              </div>
+
+              <!-- TELEMETRY METRICS GRID -->
+              <div class="mig-telemetry-grid">
+                <div class="mig-telemetry-tile">
+                  <span class="mig-tile-label">Tables Processed</span>
+                  <span class="mig-tile-value mono">{{ migLiveProgress.tablesCompleted | number }} / {{ migLiveProgress.tablesTotal | number }}</span>
+                </div>
+                <div class="mig-telemetry-tile">
+                  <span class="mig-tile-label">Rows Migrated</span>
+                  <span class="mig-tile-value mono">{{ migLiveProgress.rowsProcessed | number }} / {{ migLiveProgress.totalEstimatedRows | number }}</span>
+                </div>
+                <div class="mig-telemetry-tile">
+                  <span class="mig-tile-label">Throughput</span>
+                  <span class="mig-tile-value mono">{{ migLiveProgress.rowsPerSecond | number:'1.0-0' }} rows/sec</span>
+                </div>
+                <div class="mig-telemetry-tile">
+                  <span class="mig-tile-label">Elapsed Time</span>
+                  <span class="mig-tile-value mono">{{ formatDurationHuman(migElapsedDisplayMs) }}</span>
+                </div>
+                <div class="mig-telemetry-tile">
+                  <span class="mig-tile-label">Estimated Remaining (ETA)</span>
+                  <span class="mig-tile-value mono" style="color: var(--accent);">
+                    {{ migLiveProgress.status === 'Running' ? formatDurationHuman(migLiveProgress.estimatedRemainingMs) : '00:00' }}
+                  </span>
+                </div>
+              </div>
+            </div>
+          }
+
+          <!-- STEP 3: LIVE EXECUTION REPORT -->
+          @if (migExecResult) {
+            <div class="mig-plan-card" style="border-color: var(--positive-border);">
+              <div class="alert-banner"
+                   [class.alert-success]="migExecResult.status === 'Completed' || migExecResult.status === 'PartialSuccess'"
+                   [class.alert-danger]="migExecResult.status === 'Failed'"
+                   style="margin-bottom: 14px;">
+                <app-icon [name]="migExecResult.status === 'Failed' ? 'alert-circle' : 'check-circle'" [size]="18"></app-icon>
+                <div style="flex: 1;">
+                  <div style="font-weight: 600; font-size: 14px;">
+                    {{ migExecResult.status === 'Failed' ? 'Migration Failed' : 'Migration Completed Successfully' }}
+                    <span class="mono" style="margin-left: 8px; font-weight: 500; font-size: 12px;">
+                      ({{ migExecResult.tablesSucceeded }}/{{ migExecResult.tablesTotal }} tables{{ (migExecResult.objectsTotal || 0) > 0 ? (' · ' + (migExecResult.objectsSucceeded || 0) + '/' + migExecResult.objectsTotal + ' DB objects') : '' }} · {{ migExecResult.totalRowsMigrated | number }} rows · {{ formatDurationHuman(migExecResult.durationMs) }})
+                    </span>
+                  </div>
+                  <div style="font-size: 12px; margin-top: 2px;">{{ migExecResult.message }}</div>
+                </div>
+                <div class="action-group">
+                  <button class="btn btn-accent btn-xs" (click)="browseMigratedTargetDb()">
+                    <app-icon name="table" [size]="13"></app-icon>
+                    <span>Browse Migrated Data</span>
+                  </button>
+                  <button class="btn btn-secondary btn-xs" (click)="downloadMigrationDdl(migExecResult.generatedDdlScript, 'executed_migration.sql')">
+                    <app-icon name="download" [size]="13"></app-icon>
+                    <span>Download Executed DDL</span>
+                  </button>
+                </div>
+              </div>
+              <div class="table-wrapper" style="border: 1px solid var(--border-hairline); border-radius: 8px;">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Source Table</th>
+                      <th>Target Table</th>
+                      <th>Schema</th>
+                      <th>Rows Read</th>
+                      <th>Rows Migrated</th>
+                      <th>Duration</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    @for (r of migExecResult.tableReports; track r.sourceTable) {
+                      <tr>
+                        <td class="mono">{{ r.sourceTable }}</td>
+                        <td class="mono">{{ r.targetTable }}</td>
+                        <td>{{ r.schemaCreated ? 'Created' : 'Existing' }}</td>
+                        <td class="mono">{{ r.rowsRead }}</td>
+                        <td class="mono">{{ r.rowsMigrated }}</td>
+                        <td class="mono">{{ r.durationMs }} ms</td>
+                        <td>
+                          <span class="status-pill" [class.pill-ok]="r.success" [class.pill-err]="!r.success">{{ r.message }}</span>
+                        </td>
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              </div>
+
+              @if (migExecResult.objectReports && migExecResult.objectReports.length > 0) {
+                <div style="font-weight: 600; font-size: 13px; margin: 14px 0 8px;">
+                  Migrated Database Objects ({{ migExecResult.objectsSucceeded || 0 }}/{{ migExecResult.objectsTotal || migExecResult.objectReports.length }})
+                </div>
+                <div class="table-wrapper" style="border: 1px solid var(--border-hairline); border-radius: 8px; max-height: 260px;">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>Type</th>
+                        <th>Object Name</th>
+                        <th>Duration</th>
+                        <th>Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      @for (obj of migExecResult.objectReports; track obj.objectType + '_' + obj.name) {
+                        <tr>
+                          <td><span class="keycap">{{ obj.objectType }}</span></td>
+                          <td class="mono">{{ obj.name }}</td>
+                          <td class="mono">{{ obj.durationMs }} ms</td>
+                          <td>
+                            <span class="status-pill" [class.pill-ok]="obj.success" [class.pill-err]="!obj.success">{{ obj.message }}</span>
+                          </td>
+                        </tr>
+                      }
+                    </tbody>
+                  </table>
+                </div>
+              }
+            </div>
+          }
+
+          <!-- MIGRATION JOB HISTORY -->
+          <div class="mig-plan-card">
+            <h3 style="font-size: 14px; font-weight: 600; margin-bottom: 10px;">Migration Job History ({{ migHistory.length }})</h3>
+            @if (migHistory.length > 0) {
+              <div class="table-wrapper" style="border: 1px solid var(--border-hairline); border-radius: 8px; max-height: 260px;">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Timestamp</th>
+                      <th>Source</th>
+                      <th>Target</th>
+                      <th>Mode</th>
+                      <th>Tables</th>
+                      <th>Rows Migrated</th>
+                      <th>Duration</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    @for (h of migHistory; track h.id) {
+                      <tr>
+                        <td class="mono" style="font-size: 12px;">{{ h.createdAt | date:'short' }}</td>
+                        <td>
+                          <span class="db-tag" [ngClass]="getDbTypeTagClass(h.sourceDatabaseType)">{{ getDbTypeName(h.sourceDatabaseType) }}</span>
+                          <span style="margin-left: 6px;">{{ h.sourceConnectionName }}</span>
+                        </td>
+                        <td>
+                          <span class="db-tag" [ngClass]="getDbTypeTagClass(h.targetDatabaseType)">{{ getDbTypeName(h.targetDatabaseType) }}</span>
+                          <span style="margin-left: 6px;">{{ h.targetConnectionName }}</span>
+                        </td>
+                        <td class="mono" style="font-size: 12px;">{{ h.conflictMode }}</td>
+                        <td class="mono">{{ h.tablesSucceeded }}/{{ h.tablesTotal }}</td>
+                        <td class="mono">{{ h.totalRowsMigrated }}</td>
+                        <td class="mono">{{ h.durationMs }} ms</td>
+                        <td>
+                          <span class="status-pill" [class.pill-ok]="h.status === 'Completed'" [class.pill-err]="h.status === 'Failed'">{{ h.status }}</span>
+                        </td>
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              </div>
+            } @else {
+              <div class="meta-text" style="font-size: 13px;">No migration jobs executed yet.</div>
+            }
+          </div>
+        </div>
+      }
+
     </main>
   </div>
+
+  <!-- AI SUGGESTED RELATIONS MODAL -->
+  @if (showAiRelationsModal) {
+    <div class="modal-overlay" (click)="showAiRelationsModal = false">
+      <div class="modal-card" style="max-width: 820px; width: 92vw;" (click)="$event.stopPropagation()">
+        <div class="modal-header">
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <app-icon name="sparkles" [size]="16" style="color: var(--accent);"></app-icon>
+            <h3>AI Relationship Discovery</h3>
+            @if (aiRelationsResponse) {
+              <span class="schema-scan-badge">{{ aiRelationsResponse.usedEngine }}</span>
+              <span class="schema-scan-badge">{{ aiRelationsResponse.tablesScanned }} tables scanned</span>
+            }
+          </div>
+          <button class="icon-btn" (click)="showAiRelationsModal = false">
+            <app-icon name="x" [size]="16"></app-icon>
+          </button>
+        </div>
+        <div class="modal-body" style="max-height: 70vh; overflow-y: auto;">
+          @if (isSuggestingRelations) {
+            <div class="empty-state-box" style="padding: 36px;">
+              <app-icon name="sparkles" [size]="28" style="color: var(--accent);"></app-icon>
+              <div style="font-weight: 500; margin-top: 10px;">Scanning all tables, primary keys, and column types...</div>
+              <div class="meta-text" style="font-size: 12px; margin-top: 4px;">Discovering missing foreign key relationships in {{ getShortDbName(selectedDatabase) }}</div>
+            </div>
+          } @else if (aiRelationsResponse) {
+            <div class="action-bar-between" style="margin-bottom: 12px;">
+              <div class="meta-text">{{ aiRelationsResponse.summary }}</div>
+              @if (aiRelationsResponse.suggestions.length > 0) {
+                <div class="action-group">
+                  <button class="btn btn-secondary btn-xs" (click)="toggleAllAiRelations(true)">Select all</button>
+                  <button class="btn btn-secondary btn-xs" (click)="toggleAllAiRelations(false)">Clear</button>
+                </div>
+              }
+            </div>
+
+            @if (aiRelationsApplyResult) {
+              <div class="alert-banner" [class.alert-success]="aiRelationsApplyResult.failedCount === 0" [class.alert-warning]="aiRelationsApplyResult.failedCount > 0" style="margin-bottom: 12px;">
+                <app-icon [name]="aiRelationsApplyResult.failedCount === 0 ? 'check-circle' : 'alert-triangle'" [size]="16"></app-icon>
+                <div>
+                  <div style="font-weight: 500;">{{ aiRelationsApplyResult.message }}</div>
+                  @for (d of aiRelationsApplyResult.details; track d) {
+                    <div class="mono" style="font-size: 11px; margin-top: 2px;">{{ d }}</div>
+                  }
+                </div>
+              </div>
+            }
+
+            @if (aiRelationsResponse.suggestions.length > 0) {
+              <div class="table-wrapper" style="border: 1px solid var(--border-hairline); border-radius: 8px;">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th style="width: 42px;">Use</th>
+                      <th>Child (FK)</th>
+                      <th>Parent (PK)</th>
+                      <th style="width: 70px;">Card.</th>
+                      <th style="width: 82px;">Score</th>
+                      <th>Reasoning</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    @for (s of aiRelationsResponse.suggestions; track s.constraintName) {
+                      <tr>
+                        <td><input type="checkbox" [(ngModel)]="s.selected"></td>
+                        <td class="mono" style="font-weight: 500;">{{ s.fkTable }}.<span style="color: var(--accent);">{{ s.fkColumn }}</span></td>
+                        <td class="mono" style="font-weight: 500;">{{ s.pkTable }}.<span style="color: var(--positive);">{{ s.pkColumn }}</span></td>
+                        <td class="mono">{{ s.cardinality }}</td>
+                        <td>
+                          <span class="status-pill" [class.pill-ok]="s.confidence >= 85">{{ s.confidence }}%</span>
+                        </td>
+                        <td style="font-size: 12px; color: var(--text-secondary);">
+                          <div>{{ s.reason }}</div>
+                          <div class="mono" style="font-size: 11px; color: var(--text-muted); margin-top: 3px;">{{ s.ddlSql }}</div>
+                        </td>
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              </div>
+            } @else {
+              <div class="empty-state-box">
+                <app-icon name="check-circle" [size]="28" style="color: var(--positive);"></app-icon>
+                <div style="font-weight: 500; margin-top: 8px;">No missing relationships detected</div>
+                <div class="meta-text" style="font-size: 12px; margin-top: 4px;">All obvious key relationships are already defined, or you can add custom ones via "Add relationship".</div>
+              </div>
+            }
+          }
+        </div>
+        <div class="modal-footer" style="justify-content: space-between;">
+          <span class="meta-text" style="font-size: 12px;">
+            {{ selectedAiRelationsCount }} relationship(s) selected
+          </span>
+          <div class="action-group">
+            <button class="btn btn-secondary btn-sm" (click)="showAiRelationsModal = false">Close</button>
+            @if (selectedAiRelationsCount > 0) {
+              <button class="btn btn-secondary btn-sm" (click)="applyAiRelationsToDiagramOnly()">
+                <app-icon name="eye" [size]="14"></app-icon>
+                <span>Draw on Diagram Only</span>
+              </button>
+              <button class="btn btn-accent btn-sm" (click)="applyAiRelationsToDatabase()" [disabled]="isApplyingRelations || selectedConnection?.isReadOnly">
+                <app-icon name="link" [size]="14"></app-icon>
+                <span>{{ isApplyingRelations ? 'Applying FKs...' : 'Apply Foreign Keys to DB (' + selectedAiRelationsCount + ')' }}</span>
+              </button>
+            }
+          </div>
+        </div>
+      </div>
+    </div>
+  }
+
+  <!-- CREATE DATABASE ON SERVER MODAL -->
+  @if (showCreateDbModal && selectedConnection) {
+    <div class="modal-overlay" (click)="showCreateDbModal = false">
+      <div class="modal-card" style="max-width: 460px;" (click)="$event.stopPropagation()">
+        <div class="modal-header">
+          <h3>Create database on server</h3>
+          <button class="icon-btn" (click)="showCreateDbModal = false">
+            <app-icon name="x" [size]="16"></app-icon>
+          </button>
+        </div>
+        <div class="modal-body">
+          <div class="modal-subpanel" style="margin-bottom: 14px;">
+            <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px;">
+              <div>
+                <div style="font-weight: 600; font-size: 13px;">{{ selectedConnection.name }}</div>
+                <div class="meta-text mono" style="font-size: 11px;">{{ selectedConnection.host || 'localhost' }}{{ selectedConnection.port ? ':' + selectedConnection.port : '' }}</div>
+              </div>
+              <span class="db-tag" [ngClass]="getDbTypeTagClass(selectedConnection.databaseType)">{{ getDbTypeName(selectedConnection.databaseType) }}</span>
+            </div>
+          </div>
+
+          <div class="form-group" style="margin-bottom: 12px;">
+            <label>New Database Name</label>
+            <input type="text"
+                   class="form-control mono"
+                   [(ngModel)]="newServerDbName"
+                   (keydown.enter)="createServerDatabase()"
+                   placeholder="e.g. Analytics_Prod_DB">
+            <div class="meta-text" style="font-size: 11px; margin-top: 6px;">
+              Executes <span class="keycap">CREATE DATABASE</span> directly on the server (via master / postgres) and switches to it automatically.
+            </div>
+          </div>
+
+          <div class="modal-subpanel" style="margin-bottom: 8px;">
+            <label class="checkbox-inline" style="font-weight: 500; color: var(--text-primary);">
+              <input type="checkbox" [(ngModel)]="createDbCloneEnabled">
+              <span>Also copy tables &amp; data from an existing database</span>
+            </label>
+            @if (createDbCloneEnabled) {
+              <div style="margin-top: 10px; display: flex; flex-direction: column; gap: 8px;">
+                <div class="form-group" style="margin: 0;">
+                  <label style="font-size: 11px;">Source Connection (any engine)</label>
+                  <select class="form-control" [ngModel]="createDbCloneSourceConnId" (ngModelChange)="onCreateDbCloneSourceConnChange($event)">
+                    @for (c of connections; track c.id) {
+                      <option [value]="c.id">{{ c.name }} ({{ getDbTypeName(c.databaseType) }})</option>
+                    }
+                  </select>
+                </div>
+                <div class="form-group" style="margin: 0;">
+                  <label style="font-size: 11px;">Source Database ({{ createDbCloneSourceDbs.length }})</label>
+                  <select class="form-control" [(ngModel)]="createDbCloneSourceDb">
+                    @for (db of createDbCloneSourceDbs; track db) {
+                      <option [value]="db">{{ getShortDbName(db) }}</option>
+                    }
+                  </select>
+                </div>
+              </div>
+            }
+          </div>
+
+          @if (createServerDbError) {
+            <div class="alert-banner alert-danger" style="margin-top: 10px;">
+              <app-icon name="alert-circle" [size]="15"></app-icon>
+              <div class="mono" style="font-size: 12px;">{{ createServerDbError }}</div>
+            </div>
+          }
+        </div>
+        <div class="modal-footer">
+          <button class="btn btn-secondary btn-sm" (click)="showCreateDbModal = false">Cancel</button>
+          <button class="btn btn-accent btn-sm" (click)="createServerDatabase()" [disabled]="isCreatingServerDb">
+            <app-icon name="plus" [size]="14"></app-icon>
+            <span>{{ isCreatingServerDb ? (createDbCloneEnabled ? 'Creating & copying data...' : 'Creating...') : (createDbCloneEnabled ? 'Create DB & Copy Data' : 'Create database') }}</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  }
+
+  <!-- NEW DATABASE BRIDGE MODAL -->
+  @if (showBridgeFormModal) {
+    <div class="modal-overlay" (click)="showBridgeFormModal = false">
+      <div class="modal-card" style="max-width: 640px;" (click)="$event.stopPropagation()">
+        <div class="modal-header">
+          <h3>Create Cross-Database Bridge</h3>
+          <button class="icon-btn" (click)="showBridgeFormModal = false">
+            <app-icon name="x" [size]="16"></app-icon>
+          </button>
+        </div>
+        <div class="modal-body">
+          <div class="form-group">
+            <label>Bridge Name</label>
+            <input type="text" class="form-control" [(ngModel)]="bridgeForm.name" placeholder="e.g. Oracle ERP ↔ MS SQL Warehouse Bridge">
+          </div>
+          <div class="form-group">
+            <label>Description</label>
+            <input type="text" class="form-control" [(ngModel)]="bridgeForm.description" placeholder="Federated reporting & real-time sync">
+          </div>
+          <div class="form-row">
+            <div class="form-group">
+              <label>Source Connection (&#64;source)</label>
+              <select class="form-control" [ngModel]="bridgeForm.sourceConnectionId" (ngModelChange)="onBridgeFormSourceConnChange($event)">
+                @for (c of connections; track c.id) {
+                  <option [value]="c.id">{{ c.name }} ({{ getDbTypeName(c.databaseType) }})</option>
+                }
+              </select>
+            </div>
+            <div class="form-group">
+              <label>Source Database ({{ bridgeSourceDbs.length }})</label>
+              <select class="form-control" [(ngModel)]="bridgeForm.sourceDatabase">
+                @for (db of bridgeSourceDbs; track db) {
+                  <option [value]="db">{{ getShortDbName(db) }}</option>
+                }
+              </select>
+            </div>
+          </div>
+          <div class="form-row">
+            <div class="form-group">
+              <label>Target Connection (&#64;target)</label>
+              <select class="form-control" [ngModel]="bridgeForm.targetConnectionId" (ngModelChange)="onBridgeFormTargetConnChange($event)">
+                @for (c of connections; track c.id) {
+                  <option [value]="c.id">{{ c.name }} ({{ getDbTypeName(c.databaseType) }})</option>
+                }
+              </select>
+            </div>
+            <div class="form-group">
+              <label>Target Database ({{ bridgeTargetDbs.length }})</label>
+              <select class="form-control" [(ngModel)]="bridgeForm.targetDatabase">
+                @for (db of bridgeTargetDbs; track db) {
+                  <option [value]="db">{{ getShortDbName(db) }}</option>
+                }
+              </select>
+            </div>
+          </div>
+          <div class="form-group" style="margin-bottom: 0;">
+            <label>Sync Direction</label>
+            <select class="form-control" [(ngModel)]="bridgeForm.syncDirection">
+              <option value="OneWay">One-Way (Source → Target)</option>
+              <option value="BiDirectional">Bi-Directional (Source ↔ Target)</option>
+            </select>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button class="btn btn-secondary btn-sm" (click)="showBridgeFormModal = false">Cancel</button>
+          <button class="btn btn-accent btn-sm" (click)="saveBridge()">Create Bridge</button>
+        </div>
+      </div>
+    </div>
+  }
 
   <!-- CREATE TABLE MODAL -->
   @if (showCreateTableModal) {
@@ -5938,8 +7681,8 @@
             }
 
             <div class="form-group">
-              <label>{{ isSqlite(connForm.databaseType) ? 'Database file path' : 'Database name' }}</label>
-              <input class="form-control mono" [(ngModel)]="connForm.databaseName" placeholder="demo_dbms.db">
+              <label>{{ isSqlite(connForm.databaseType) ? 'Database file path' : 'Database name (optional — blank connects to server / master)' }}</label>
+              <input class="form-control mono" [(ngModel)]="connForm.databaseName" [placeholder]="isSqlite(connForm.databaseType) ? 'demo_dbms.db' : 'Leave blank for server / master (or enter DB name)'">
             </div>
 
             @if (isBasicAuth(connForm.authType)) {

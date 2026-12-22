@@ -132,14 +132,14 @@ public class SqlServerProvider : IDbProvider
                 COLUMNPROPERTY(OBJECT_ID(c.TABLE_SCHEMA + '.' + c.TABLE_NAME), c.COLUMN_NAME, 'IsIdentity') AS IS_IDENTITY
             FROM INFORMATION_SCHEMA.COLUMNS c
             LEFT JOIN (
-                SELECT kcu.COLUMN_NAME, kcu.TABLE_NAME, kcu.TABLE_SCHEMA
+                SELECT DISTINCT kcu.COLUMN_NAME, kcu.TABLE_NAME, kcu.TABLE_SCHEMA
                 FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
                 JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu 
                   ON tc.CONSTRAINT_NAME = kcu.CONSTRAINT_NAME AND tc.TABLE_SCHEMA = kcu.TABLE_SCHEMA
                 WHERE tc.CONSTRAINT_TYPE = 'PRIMARY KEY'
             ) pk ON c.TABLE_NAME = pk.TABLE_NAME AND c.COLUMN_NAME = pk.COLUMN_NAME AND c.TABLE_SCHEMA = pk.TABLE_SCHEMA
             LEFT JOIN (
-                SELECT kcu.COLUMN_NAME, kcu.TABLE_NAME, kcu.TABLE_SCHEMA
+                SELECT DISTINCT kcu.COLUMN_NAME, kcu.TABLE_NAME, kcu.TABLE_SCHEMA
                 FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
                 JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu 
                   ON tc.CONSTRAINT_NAME = kcu.CONSTRAINT_NAME AND tc.TABLE_SCHEMA = kcu.TABLE_SCHEMA
@@ -282,6 +282,56 @@ public class SqlServerProvider : IDbProvider
         };
     }
 
+    public async Task StreamTableRowsAsync(
+        SavedConnection connection,
+        string databaseName,
+        string tableName,
+        int batchSize,
+        Func<List<Dictionary<string, object?>>, Task> onBatch,
+        string decryptedPassword,
+        string decryptedConnectionString,
+        System.Threading.CancellationToken cancellationToken = default)
+    {
+        string cs = BuildConnectionString(connection, databaseName, decryptedPassword, decryptedConnectionString);
+        using var conn = new SqlConnection(cs);
+        await conn.OpenAsync(cancellationToken);
+
+        var (schemaName, rawTable) = SplitSchemaAndTable(tableName);
+        string quotedTable = $"[{schemaName}].[{rawTable}]";
+
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = 0; // Unlimited for multi-million row streaming
+        cmd.CommandText = $"SELECT * FROM {quotedTable};";
+
+        using var reader = await cmd.ExecuteReaderAsync(CommandBehavior.SequentialAccess, cancellationToken);
+        int fieldCount = reader.FieldCount;
+        var fieldNames = new string[fieldCount];
+        for (int i = 0; i < fieldCount; i++)
+            fieldNames[i] = reader.GetName(i);
+
+        var batch = new List<Dictionary<string, object?>>(batchSize);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var row = new Dictionary<string, object?>(fieldCount);
+            for (int i = 0; i < fieldCount; i++)
+            {
+                row[fieldNames[i]] = await reader.IsDBNullAsync(i, cancellationToken) ? null : reader.GetValue(i);
+            }
+            batch.Add(row);
+
+            if (batch.Count >= batchSize)
+            {
+                await onBatch(batch);
+                batch = new List<Dictionary<string, object?>>(batchSize);
+            }
+        }
+
+        if (batch.Count > 0)
+        {
+            await onBatch(batch);
+        }
+    }
+
     public async Task<int> InsertRowAsync(SavedConnection connection, RowMutationRequestDto request, string decryptedPassword, string decryptedConnectionString)
     {
         string cs = BuildConnectionString(connection, request.DatabaseName, decryptedPassword, decryptedConnectionString);
@@ -304,6 +354,43 @@ public class SqlServerProvider : IDbProvider
 
         cmd.CommandText = $"INSERT INTO [{request.TableName}] ({string.Join(", ", cols)}) VALUES ({string.Join(", ", vals)});";
         return await cmd.ExecuteNonQueryAsync();
+    }
+
+    public async Task<int> BulkInsertRowsAsync(SavedConnection connection, string databaseName, string tableName, List<string> columns, List<Dictionary<string, object?>> rows, string decryptedPassword, string decryptedConnectionString)
+    {
+        if (rows.Count == 0 || columns.Count == 0) return 0;
+
+        string cs = BuildConnectionString(connection, databaseName, decryptedPassword, decryptedConnectionString);
+        using var conn = new SqlConnection(cs);
+        await conn.OpenAsync();
+
+        var dt = new DataTable();
+        foreach (var col in columns)
+            dt.Columns.Add(col, typeof(object));
+
+        foreach (var row in rows)
+        {
+            var dr = dt.NewRow();
+            foreach (var col in columns)
+            {
+                row.TryGetValue(col, out var val);
+                dr[col] = val ?? DBNull.Value;
+            }
+            dt.Rows.Add(dr);
+        }
+
+        var (schemaName, rawTable) = SplitSchemaAndTable(tableName);
+        using var bulkCopy = new SqlBulkCopy(conn, SqlBulkCopyOptions.KeepIdentity, null)
+        {
+            DestinationTableName = $"[{schemaName}].[{rawTable}]",
+            BatchSize = Math.Min(rows.Count, 5000),
+            BulkCopyTimeout = 300
+        };
+        foreach (var col in columns)
+            bulkCopy.ColumnMappings.Add(col, col);
+
+        await bulkCopy.WriteToServerAsync(dt);
+        return rows.Count;
     }
 
     public async Task<int> UpdateRowAsync(SavedConnection connection, RowMutationRequestDto request, string decryptedPassword, string decryptedConnectionString)

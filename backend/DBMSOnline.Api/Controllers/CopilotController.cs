@@ -29,4 +29,18 @@ public class CopilotController : ControllerBase
         var result = await _copilotService.GenerateQueryAsync(request);
         return Ok(result);
     }
+
+    [HttpPost("suggest-relations")]
+    public async Task<ActionResult<CopilotSuggestRelationsResponseDto>> SuggestRelations([FromBody] CopilotSuggestRelationsRequestDto request)
+    {
+        var result = await _copilotService.SuggestRelationsAsync(request);
+        return Ok(result);
+    }
+
+    [HttpPost("apply-relations")]
+    public async Task<ActionResult<ApplyRelationsResultDto>> ApplyRelations([FromBody] ApplyRelationsRequestDto request)
+    {
+        var result = await _copilotService.ApplySuggestedRelationsAsync(request);
+        return Ok(result);
+    }
 }

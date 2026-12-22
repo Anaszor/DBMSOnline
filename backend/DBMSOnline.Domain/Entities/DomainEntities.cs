@@ -118,3 +118,108 @@ public class SavedReport
     public string MeasureColumn { get; set; } = string.Empty;
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 }
+
+public class DatabaseBridge
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid TenantId { get; set; } = Guid.Parse("00000000-0000-0000-0000-000000000001");
+    public string Name { get; set; } = string.Empty;
+    public string Description { get; set; } = string.Empty;
+    public Guid SourceConnectionId { get; set; }
+    public string SourceDatabase { get; set; } = string.Empty;
+    public Guid TargetConnectionId { get; set; }
+    public string TargetDatabase { get; set; } = string.Empty;
+    public string SyncDirection { get; set; } = "OneWay"; // OneWay, BiDirectional
+    public string TableMappingsJson { get; set; } = "[]";
+    public string Status { get; set; } = "Active"; // Active, Paused, Error
+    public DateTime? LastSyncedAt { get; set; }
+    public long LastSyncRows { get; set; }
+    public string LastSyncMessage { get; set; } = string.Empty;
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+}
+
+public class MigrationJob
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid TenantId { get; set; } = Guid.Parse("00000000-0000-0000-0000-000000000001");
+    public Guid SourceConnectionId { get; set; }
+    public string SourceConnectionName { get; set; } = string.Empty;
+    public DatabaseType SourceDatabaseType { get; set; }
+    public string SourceDatabase { get; set; } = string.Empty;
+    public Guid TargetConnectionId { get; set; }
+    public string TargetConnectionName { get; set; } = string.Empty;
+    public DatabaseType TargetDatabaseType { get; set; }
+    public string TargetDatabase { get; set; } = string.Empty;
+    public string ConflictMode { get; set; } = "CreateIfNotExists"; // CreateIfNotExists, DropAndRecreate, TruncateAndLoad, AppendOnly
+    public bool MigrateSchema { get; set; } = true;
+    public bool MigrateData { get; set; } = true;
+    public string Status { get; set; } = "Completed"; // Completed, PartialSuccess, Failed
+    public int TablesTotal { get; set; }
+    public int TablesSucceeded { get; set; }
+    public long TotalRowsMigrated { get; set; }
+    public long DurationMs { get; set; }
+    public string SummaryJson { get; set; } = "[]";
+    public string ErrorLog { get; set; } = string.Empty;
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    public DateTime? CompletedAt { get; set; }
+}
+
+public class BridgeVirtualEndpoint
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid TenantId { get; set; } = Guid.Parse("00000000-0000-0000-0000-000000000001");
+    public Guid BridgeId { get; set; }
+    public string Name { get; set; } = string.Empty;
+    public string Slug { get; set; } = string.Empty;
+    public string Description { get; set; } = string.Empty;
+    public string FederatedSql { get; set; } = string.Empty;
+    public string ApiKey { get; set; } = string.Empty;
+    public int MaxRows { get; set; } = 1000;
+    public bool IsEnabled { get; set; } = true;
+    public long HitCount { get; set; }
+    public DateTime? LastCalledAt { get; set; }
+    public long LastExecutionMs { get; set; }
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+}
+
+public class BridgeSyncSchedule
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid TenantId { get; set; } = Guid.Parse("00000000-0000-0000-0000-000000000001");
+    public Guid BridgeId { get; set; }
+    public string Name { get; set; } = string.Empty;
+    public string Direction { get; set; } = "Forward"; // Forward, Reverse
+    public string SyncMode { get; set; } = "Upsert"; // Overwrite, Upsert, Append
+    public string TableMappingsJson { get; set; } = "[]";
+    public int IntervalMinutes { get; set; } = 15;
+    public bool IsEnabled { get; set; } = true;
+    public string WebhookUrl { get; set; } = string.Empty;
+    public string WebhookSecret { get; set; } = string.Empty;
+    public bool NotifyOnFailureOnly { get; set; }
+    public DateTime NextRunAt { get; set; } = DateTime.UtcNow.AddMinutes(15);
+    public DateTime? LastRunAt { get; set; }
+    public string LastRunStatus { get; set; } = "Pending";
+    public long LastRowsSynced { get; set; }
+    public long LastDurationMs { get; set; }
+    public string LastError { get; set; } = string.Empty;
+    public long TotalRuns { get; set; }
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+}
+
+public class BridgeSyncRunLog
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid ScheduleId { get; set; }
+    public Guid BridgeId { get; set; }
+    public string TriggerType { get; set; } = "Scheduled"; // Scheduled, Manual
+    public string Status { get; set; } = "Succeeded"; // Succeeded, PartialSuccess, Failed
+    public long RowsSynced { get; set; }
+    public long DurationMs { get; set; }
+    public string Message { get; set; } = string.Empty;
+    public string ErrorsJson { get; set; } = "[]";
+    public bool WebhookSent { get; set; }
+    public int? WebhookStatusCode { get; set; }
+    public string WebhookMessage { get; set; } = string.Empty;
+    public DateTime StartedAt { get; set; } = DateTime.UtcNow;
+    public DateTime CompletedAt { get; set; } = DateTime.UtcNow;
+}

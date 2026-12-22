@@ -97,6 +97,20 @@ public class MongoDbProvider : IDbProvider
             string targetCollection = "system";
             string filterJson = "{}";
 
+            string trimmedQuery = (queryText ?? string.Empty).Trim();
+            if (trimmedQuery.StartsWith("DROP COLLECTION ", StringComparison.OrdinalIgnoreCase))
+            {
+                string dropColName = trimmedQuery.Substring("DROP COLLECTION ".Length).Trim().Trim('"', '`', '[', ']', ';');
+                if (!string.IsNullOrWhiteSpace(dropColName))
+                {
+                    await db.DropCollectionAsync(dropColName);
+                    result.RowsAffected = 1;
+                }
+                sw.Stop();
+                result.ExecutionDurationMs = sw.ElapsedMilliseconds;
+                return result;
+            }
+
             if (queryText.Contains(":"))
             {
                 var parts = queryText.Split(new[] { ':' }, 2);
@@ -172,6 +186,45 @@ public class MongoDbProvider : IDbProvider
         };
     }
 
+    public async Task StreamTableRowsAsync(
+        SavedConnection connection,
+        string databaseName,
+        string tableName,
+        int batchSize,
+        Func<List<Dictionary<string, object?>>, Task> onBatch,
+        string decryptedPassword,
+        string decryptedConnectionString,
+        System.Threading.CancellationToken cancellationToken = default)
+    {
+        var client = GetClient(connection, decryptedPassword, decryptedConnectionString);
+        var db = client.GetDatabase(databaseName);
+        var col = db.GetCollection<BsonDocument>(tableName);
+
+        using var cursor = await col.Find(new BsonDocument()).ToCursorAsync(cancellationToken);
+        var batch = new List<Dictionary<string, object?>>(batchSize);
+        while (await cursor.MoveNextAsync(cancellationToken))
+        {
+            foreach (var doc in cursor.Current)
+            {
+                var row = new Dictionary<string, object?>();
+                foreach (var elem in doc.Elements)
+                {
+                    row[elem.Name] = elem.Value.IsBsonNull ? null : elem.Value.ToString();
+                }
+                batch.Add(row);
+
+                if (batch.Count >= batchSize)
+                {
+                    await onBatch(batch);
+                    batch = new List<Dictionary<string, object?>>(batchSize);
+                }
+            }
+        }
+
+        if (batch.Count > 0)
+            await onBatch(batch);
+    }
+
     public async Task<int> InsertRowAsync(SavedConnection connection, RowMutationRequestDto request, string decryptedPassword, string decryptedConnectionString)
     {
         var client = GetClient(connection, decryptedPassword, decryptedConnectionString);
@@ -181,11 +234,66 @@ public class MongoDbProvider : IDbProvider
         var doc = new BsonDocument();
         foreach (var kvp in request.Data)
         {
-            doc[kvp.Key] = kvp.Value != null ? BsonValue.Create(kvp.Value) : BsonNull.Value;
+            doc[kvp.Key] = ToBsonValue(kvp.Value);
         }
 
         await col.InsertOneAsync(doc);
         return 1;
+    }
+
+    public async Task<int> BulkInsertRowsAsync(SavedConnection connection, string databaseName, string tableName, List<string> columns, List<Dictionary<string, object?>> rows, string decryptedPassword, string decryptedConnectionString)
+    {
+        if (rows.Count == 0) return 0;
+
+        var client = GetClient(connection, decryptedPassword, decryptedConnectionString);
+        var db = client.GetDatabase(databaseName);
+        var col = db.GetCollection<BsonDocument>(tableName);
+
+        var docs = new List<BsonDocument>(rows.Count);
+        foreach (var row in rows)
+        {
+            var doc = new BsonDocument();
+            foreach (var kvp in row)
+            {
+                doc[kvp.Key] = ToBsonValue(kvp.Value);
+            }
+            docs.Add(doc);
+        }
+
+        await col.InsertManyAsync(docs, new InsertManyOptions { IsOrdered = false });
+        return docs.Count;
+    }
+
+    private static BsonValue ToBsonValue(object? val)
+    {
+        if (val == null || val is DBNull) return BsonNull.Value;
+        return val switch
+        {
+            BsonValue bv => bv,
+            string s => new BsonString(s),
+            bool b => new BsonBoolean(b),
+            int i => new BsonInt32(i),
+            long l => new BsonInt64(l),
+            short sh => new BsonInt32(sh),
+            byte by => new BsonInt32(by),
+            double d => new BsonDouble(d),
+            float f => new BsonDouble(f),
+            decimal dec => new BsonDecimal128(dec),
+            DateTime dt => new BsonDateTime(dt.Kind == DateTimeKind.Unspecified ? DateTime.SpecifyKind(dt, DateTimeKind.Utc) : dt.ToUniversalTime()),
+            DateTimeOffset dto => new BsonDateTime(dto.UtcDateTime),
+            Guid g => new BsonString(g.ToString()),
+            byte[] bytes => new BsonBinaryData(bytes),
+            System.Text.Json.JsonElement je => je.ValueKind switch
+            {
+                System.Text.Json.JsonValueKind.Null or System.Text.Json.JsonValueKind.Undefined => BsonNull.Value,
+                System.Text.Json.JsonValueKind.True => BsonBoolean.True,
+                System.Text.Json.JsonValueKind.False => BsonBoolean.False,
+                System.Text.Json.JsonValueKind.Number => je.TryGetInt64(out var jl) ? new BsonInt64(jl) : new BsonDouble(je.GetDouble()),
+                System.Text.Json.JsonValueKind.String => new BsonString(je.GetString() ?? string.Empty),
+                _ => new BsonString(je.GetRawText())
+            },
+            _ => new BsonString(val.ToString() ?? string.Empty)
+        };
     }
 
     public async Task<int> UpdateRowAsync(SavedConnection connection, RowMutationRequestDto request, string decryptedPassword, string decryptedConnectionString)

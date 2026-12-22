@@ -111,13 +111,13 @@ public class OracleProvider : IDbProvider
                 CASE WHEN fk.COLUMN_NAME IS NOT NULL THEN 1 ELSE 0 END AS IS_FK
             FROM USER_TAB_COLUMNS c
             LEFT JOIN (
-                SELECT acc.COLUMN_NAME 
+                SELECT DISTINCT acc.COLUMN_NAME 
                 FROM USER_CONSTRAINTS ac 
                 JOIN USER_CONS_COLUMNS acc ON ac.CONSTRAINT_NAME = acc.CONSTRAINT_NAME 
                 WHERE ac.CONSTRAINT_TYPE = 'P' AND UPPER(ac.TABLE_NAME) = UPPER(:tbl)
             ) pk ON c.COLUMN_NAME = pk.COLUMN_NAME
             LEFT JOIN (
-                SELECT acc.COLUMN_NAME 
+                SELECT DISTINCT acc.COLUMN_NAME 
                 FROM USER_CONSTRAINTS ac 
                 JOIN USER_CONS_COLUMNS acc ON ac.CONSTRAINT_NAME = acc.CONSTRAINT_NAME 
                 WHERE ac.CONSTRAINT_TYPE = 'R' AND UPPER(ac.TABLE_NAME) = UPPER(:tbl)
@@ -351,6 +351,50 @@ public class OracleProvider : IDbProvider
         return pageResult;
     }
 
+    public async Task StreamTableRowsAsync(
+        SavedConnection connection,
+        string databaseName,
+        string tableName,
+        int batchSize,
+        Func<List<Dictionary<string, object?>>, Task> onBatch,
+        string decryptedPassword,
+        string decryptedConnectionString,
+        System.Threading.CancellationToken cancellationToken = default)
+    {
+        string cs = BuildConnectionString(connection, databaseName, decryptedPassword, decryptedConnectionString);
+        using var conn = new OracleConnection(cs);
+        await conn.OpenAsync(cancellationToken);
+
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = $"SELECT * FROM {QuoteOracleTable(tableName)}";
+
+        using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        int fieldCount = reader.FieldCount;
+        var fieldNames = new string[fieldCount];
+        for (int i = 0; i < fieldCount; i++)
+            fieldNames[i] = reader.GetName(i);
+
+        var batch = new List<Dictionary<string, object?>>(batchSize);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var row = new Dictionary<string, object?>(fieldCount);
+            for (int i = 0; i < fieldCount; i++)
+            {
+                row[fieldNames[i]] = await reader.IsDBNullAsync(i, cancellationToken) ? null : reader.GetValue(i);
+            }
+            batch.Add(row);
+
+            if (batch.Count >= batchSize)
+            {
+                await onBatch(batch);
+                batch = new List<Dictionary<string, object?>>(batchSize);
+            }
+        }
+
+        if (batch.Count > 0)
+            await onBatch(batch);
+    }
+
     public async Task<int> InsertRowAsync(SavedConnection connection, RowMutationRequestDto request, string decryptedPassword, string decryptedConnectionString)
     {
         string cs = BuildConnectionString(connection, request.DatabaseName, decryptedPassword, decryptedConnectionString);
@@ -373,6 +417,42 @@ public class OracleProvider : IDbProvider
 
         cmd.CommandText = $"INSERT INTO \"{request.TableName}\" ({string.Join(", ", cols)}) VALUES ({string.Join(", ", vals)})";
         return await cmd.ExecuteNonQueryAsync();
+    }
+
+    public async Task<int> BulkInsertRowsAsync(SavedConnection connection, string databaseName, string tableName, List<string> columns, List<Dictionary<string, object?>> rows, string decryptedPassword, string decryptedConnectionString)
+    {
+        if (rows.Count == 0 || columns.Count == 0) return 0;
+
+        string cs = BuildConnectionString(connection, databaseName, decryptedPassword, decryptedConnectionString);
+        using var conn = new OracleConnection(cs);
+        await conn.OpenAsync();
+        using var tx = conn.BeginTransaction();
+
+        string colList = string.Join(", ", columns.Select(c => $"\"{c.Replace("\"", "\"\"")}\""));
+        var paramNames = columns.Select((_, i) => $":p{i}").ToList();
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = $"INSERT INTO {QuoteOracleTable(tableName)} ({colList}) VALUES ({string.Join(", ", paramNames)})";
+
+        var parameters = paramNames.Select(p =>
+        {
+            var prm = new OracleParameter(p, DBNull.Value);
+            cmd.Parameters.Add(prm);
+            return prm;
+        }).ToList();
+
+        foreach (var row in rows)
+        {
+            for (int c = 0; c < columns.Count; c++)
+            {
+                row.TryGetValue(columns[c], out var val);
+                parameters[c].Value = val ?? DBNull.Value;
+            }
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        tx.Commit();
+        return rows.Count;
     }
 
     public async Task<int> UpdateRowAsync(SavedConnection connection, RowMutationRequestDto request, string decryptedPassword, string decryptedConnectionString)

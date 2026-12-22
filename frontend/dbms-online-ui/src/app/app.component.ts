@@ -40,7 +40,28 @@ import {
   PowerBiWidgetType,
   VisualFormattingConfig,
   VisualAnalyticsConfig,
-  DashboardSaveSlot
+  DashboardSaveSlot,
+  CopilotSuggestion,
+  SuggestedRelation,
+  CopilotSuggestRelationsResponse,
+  DatabaseBridge,
+  CreateBridgeRequest,
+  BridgeHealthResult,
+  BridgeFederatedQueryResult,
+  BridgeSyncResult,
+  BridgeNativeScriptResult,
+  BridgeEndpoint,
+  BridgeGatewayResponse,
+  BridgeSyncSchedule,
+  BridgeSyncRunLog,
+  TestWebhookResult,
+  BridgeTableMapping,
+  BridgeVisualJoin,
+  MigrationPlanResult,
+  MigrationTablePlan,
+  ExecuteMigrationResult,
+  MigrationJobHistory,
+  MigrationProgress
 } from './models/dbms.models';
 
 @Component({
@@ -608,8 +629,8 @@ export class AppComponent implements OnInit {
   viewsCollapsed = false;
   spCollapsed = false;
 
-  // Active Navigation Tab: 'query' | 'data' | 'audit' | 'erdiagram' | 'admin' | 'reporting' | 'bi'
-  activeTab: 'query' | 'data' | 'audit' | 'erdiagram' | 'admin' | 'reporting' | 'bi' = 'query';
+  // Active Navigation Tab: 'query' | 'data' | 'audit' | 'erdiagram' | 'admin' | 'reporting' | 'bi' | 'bridge' | 'migration'
+  activeTab: 'query' | 'data' | 'audit' | 'erdiagram' | 'admin' | 'reporting' | 'bi' | 'bridge' | 'migration' = 'query';
 
   // Multi-Tab SQL Editor State
   queryTabs: QueryTab[] = [
@@ -884,7 +905,11 @@ export class AppComponent implements OnInit {
       const signalR = (window as any).signalR;
       if (signalR) {
         this.hubConnection = new signalR.HubConnectionBuilder()
-          .withUrl('http://localhost:5123/hubs/query')
+          .withUrl(
+            typeof window !== 'undefined' && window.location && window.location.port !== '4200'
+              ? `${window.location.origin}/hubs/query`
+              : 'http://localhost:5123/hubs/query'
+          )
           .withAutomaticReconnect()
           .build();
 
@@ -899,6 +924,10 @@ export class AppComponent implements OnInit {
           if (this.activeTab === 'audit') {
             this.loadAuditLogs();
           }
+        });
+
+        this.hubConnection.on('MigrationProgress', (progress: MigrationProgress) => {
+          this.handleMigrationProgressUpdate(progress);
         });
       }
     } catch {}
@@ -1078,6 +1107,10 @@ export class AppComponent implements OnInit {
   }
 
   selectConnection(conn: ConnectionResponse, preferredDatabase?: string, preferredTable?: string): void {
+    // Persist outgoing BI workspace under its (connectionId, databaseName) before switching
+    if (this.activeBiScopeKey) {
+      this.saveDashboardPagesToStorage();
+    }
     this.selectedConnection = conn;
     if (conn.id) {
       localStorage.setItem('dbms_active_connection_id', conn.id);
@@ -1108,13 +1141,18 @@ export class AppComponent implements OnInit {
         this.selectedDatabase = targetDb;
         if (this.selectedDatabase) {
           localStorage.setItem('dbms_active_database_name', this.selectedDatabase);
+          this.switchBiWorkspaceToActiveScope();
           this.loadTables(preferredTable);
+          if (this.activeTab === 'reporting' || this.activeTab === 'bi') {
+            this.loadAnalytics();
+          }
         }
       },
       error: (err) => {
         console.error('Failed to load databases', err);
         this.databases = ['main.db'];
         this.selectedDatabase = 'main.db';
+        this.switchBiWorkspaceToActiveScope();
       }
     });
   }
@@ -1123,8 +1161,12 @@ export class AppComponent implements OnInit {
     if (this.selectedDatabase) {
       localStorage.setItem('dbms_active_database_name', this.selectedDatabase);
     }
+    this.switchBiWorkspaceToActiveScope();
     if (this.selectedConnection && this.apiConnected) {
       this.loadTables();
+      if (this.activeTab === 'reporting' || this.activeTab === 'bi') {
+        this.loadAnalytics();
+      }
     }
   }
 
@@ -1196,35 +1238,74 @@ export class AppComponent implements OnInit {
   scriptProcedureExecute(sp: StoredProcedure): void {
     const dbType = Number(this.selectedConnection?.databaseType);
     const isSqlServer = dbType === DatabaseType.SqlServer;
-    const procName = isSqlServer ? `[${sp.schemaName}].[${sp.procedureName}]` : `"${sp.schemaName}"."${sp.procedureName}"`;
+    const isPostgres = dbType === DatabaseType.PostgreSql;
+    const isMySql = dbType === DatabaseType.MySql;
+    const isOracle = dbType === DatabaseType.Oracle;
+    const isFunc = (sp.routineType || '').toUpperCase() === 'FUNCTION';
 
-    if (sp.parameters && sp.parameters.length > 0) {
-      const paramLines = sp.parameters.map((p, idx) => {
-        const comma = idx < sp.parameters!.length - 1 ? ',' : '';
-        const nameLower = p.parameterName.toLowerCase();
-        const typeLower = p.dataType.toLowerCase();
+    const defaultValueForParam = (p: { parameterName: string; dataType: string }, forSqlServer: boolean): string => {
+      const nameLower = (p.parameterName || '').toLowerCase();
+      const typeLower = (p.dataType || '').toLowerCase();
+      if (typeLower.includes('int') || typeLower.includes('decimal') || typeLower.includes('numeric') || typeLower.includes('number') || typeLower.includes('float') || typeLower.includes('double') || typeLower.includes('real')) {
+        if (nameLower.includes('page') && nameLower.includes('size')) return '10';
+        if (nameLower.includes('page') || nameLower.includes('branch') || nameLower.includes('group') || nameLower.includes('office')) return '1';
+        return '0';
+      }
+      if (typeLower.includes('date') || typeLower.includes('time')) {
+        if (nameLower.includes('from') || nameLower.includes('start')) return "'2022-01-01'";
+        return "'2026-12-31'";
+      }
+      if (typeLower.includes('bit') || typeLower.includes('bool')) {
+        return forSqlServer ? '1' : 'TRUE';
+      }
+      if (nameLower.includes('sort') && nameLower.includes('dir')) return forSqlServer ? "N'ASC'" : "'ASC'";
+      if (nameLower.includes('sort') || nameLower.includes('column')) return forSqlServer ? "N'Id'" : "'Id'";
+      if (nameLower.includes('lang')) return forSqlServer ? "N'en'" : "'en'";
+      return forSqlServer ? "N''" : "''";
+    };
 
-        let defaultVal = "N''";
-        if (typeLower.includes('int') || typeLower.includes('decimal') || typeLower.includes('number') || typeLower.includes('float')) {
-          if (nameLower.includes('page') && nameLower.includes('size')) defaultVal = '10';
-          else if (nameLower.includes('page')) defaultVal = '1';
-          else defaultVal = '0';
-        } else if (typeLower.includes('date') || typeLower.includes('time')) {
-          defaultVal = "'2026-01-01'";
-        } else if (typeLower.includes('bit') || typeLower.includes('bool')) {
-          defaultVal = '1';
-        } else if (nameLower.includes('sort') && nameLower.includes('dir')) {
-          defaultVal = "N'ASC'";
-        } else if (nameLower.includes('sort') || nameLower.includes('column')) {
-          defaultVal = "N'Id'";
-        }
+    const params = sp.parameters || [];
 
-        return `    ${p.parameterName} = ${defaultVal}${comma}`;
-      });
-
-      this.queryText = `EXEC ${procName}\n${paramLines.join('\n')};`;
+    if (isSqlServer) {
+      const procName = `[${sp.schemaName || 'dbo'}].[${sp.procedureName}]`;
+      if (isFunc) {
+        const vals = params.map(p => defaultValueForParam(p, true)).join(', ');
+        this.queryText = `SELECT * FROM ${procName}(${vals});`;
+      } else if (params.length > 0) {
+        const paramLines = params.map((p, idx) => {
+          const comma = idx < params.length - 1 ? ',' : '';
+          return `    ${p.parameterName} = ${defaultValueForParam(p, true)}${comma}`;
+        });
+        this.queryText = `EXEC ${procName}\n${paramLines.join('\n')};`;
+      } else {
+        this.queryText = `EXEC ${procName};`;
+      }
+    } else if (isPostgres) {
+      const procName = `"${sp.schemaName || 'public'}"."${sp.procedureName}"`;
+      const argsList = params.map(p => `${defaultValueForParam(p, false)} /* ${p.parameterName}: ${p.dataType} */`).join(',\n    ');
+      if (isFunc) {
+        this.queryText = params.length > 0
+          ? `SELECT * FROM ${procName}(\n    ${argsList}\n);`
+          : `SELECT * FROM ${procName}();`;
+      } else {
+        this.queryText = params.length > 0
+          ? `CALL ${procName}(\n    ${argsList}\n);`
+          : `CALL ${procName}();`;
+      }
+    } else if (isMySql) {
+      const procName = `\`${sp.procedureName}\``;
+      const argsList = params.map(p => defaultValueForParam(p, false)).join(', ');
+      this.queryText = isFunc
+        ? `SELECT ${procName}(${argsList});`
+        : `CALL ${procName}(${argsList});`;
+    } else if (isOracle) {
+      const procName = `"${sp.procedureName}"`;
+      const argsList = params.map(p => defaultValueForParam(p, false)).join(', ');
+      this.queryText = isFunc
+        ? `SELECT ${procName}(${argsList}) FROM DUAL;`
+        : `BEGIN\n    ${procName}(${argsList});\nEND;`;
     } else {
-      this.queryText = `EXEC ${procName};`;
+      this.queryText = `CALL "${sp.procedureName}"();`;
     }
     this.activeTab = 'query';
   }
@@ -1596,7 +1677,147 @@ export class AppComponent implements OnInit {
 
   // --- Query Execution ---
   isAutoFixingQuery = false;
-  editorCopilotSuggestion: { fixedQuery: string; explanation: string; usedEngine: string } | null = null;
+  editorCopilotSuggestion: CopilotSuggestion | null = null;
+  copilotApiKeyOverride = '';
+  showCopilotKeyInput = false;
+
+  // --- Cross-Database Bridge State ---
+  bridges: DatabaseBridge[] = [];
+  selectedBridge: DatabaseBridge | null = null;
+  bridgeSubTab: 'federated' | 'sync' | 'api' | 'schedules' | 'native' = 'federated';
+  showBridgeFormModal = false;
+  bridgeForm: CreateBridgeRequest = {
+    name: '',
+    description: '',
+    sourceConnectionId: '',
+    sourceDatabase: '',
+    targetConnectionId: '',
+    targetDatabase: '',
+    syncDirection: 'OneWay',
+    tableMappings: []
+  };
+  bridgeSourceDbs: string[] = [];
+  bridgeTargetDbs: string[] = [];
+  bridgeSourceTables: TableSchema[] = [];
+  bridgeTargetTables: TableSchema[] = [];
+  bridgeSourceCols: ColumnSchema[] = [];
+  bridgeTargetCols: ColumnSchema[] = [];
+  bridgeHealth: BridgeHealthResult | null = null;
+  isTestingBridge = false;
+  bridgeQueryMode: 'visual' | 'sql' = 'sql';
+  bridgeFederatedSql =
+    'SELECT s.Name, s.Company, s.Country, t.Tier, t.AccountManager, t.AnnualContractValue\n' +
+    'FROM @source.Customers s\n' +
+    'INNER JOIN @target.AccountTiers t ON s.Company = t.CompanyName\n' +
+    'ORDER BY t.AnnualContractValue DESC;';
+  bridgeVisualJoin: BridgeVisualJoin = {
+    sourceTable: '',
+    targetTable: '',
+    sourceJoinColumn: '',
+    targetJoinColumn: '',
+    joinType: 'INNER',
+    whereClause: ''
+  };
+  bridgeQueryResult: BridgeFederatedQueryResult | null = null;
+  isRunningBridgeQuery = false;
+  bridgeSyncMode: 'Append' | 'Upsert' | 'Overwrite' = 'Overwrite';
+  bridgeSyncDirection: 'Forward' | 'Reverse' = 'Forward';
+  bridgeSyncMappings: BridgeTableMapping[] = [];
+  bridgeSyncResult: BridgeSyncResult | null = null;
+  isSyncingBridge = false;
+  bridgeNativeScript: BridgeNativeScriptResult | null = null;
+  isLoadingBridgeScript = false;
+
+  // --- Enterprise Bridge API Gateway, Scheduler & Webhooks State ---
+  bridgeEndpoints: BridgeEndpoint[] = [];
+  isLoadingBridgeEndpoints = false;
+  isSavingBridgeEndpoint = false;
+  selectedBridgeEndpoint: BridgeEndpoint | null = null;
+  bridgeEndpointSnippetLang: 'curl' | 'csharp' | 'python' | 'node' | 'powerbi' = 'curl';
+  bridgeEndpointRevealKey = false;
+  bridgeEndpointTestResult: BridgeGatewayResponse | null = null;
+  bridgeEndpointTestParams: Record<string, string> = {};
+  isTestingBridgeEndpoint = false;
+  bridgeEndpointForm = {
+    id: '' as string,
+    name: '',
+    slug: '',
+    description: '',
+    federatedSql: '',
+    maxRows: 1000
+  };
+
+  bridgeSchedules: BridgeSyncSchedule[] = [];
+  bridgeScheduleRuns: BridgeSyncRunLog[] = [];
+  isLoadingBridgeSchedules = false;
+  isSavingBridgeSchedule = false;
+  runningScheduleId: string | null = null;
+  isTestingWebhook = false;
+  webhookTestResult: TestWebhookResult | null = null;
+  bridgeScheduleForm = {
+    id: '' as string,
+    name: '',
+    direction: 'Forward' as 'Forward' | 'Reverse',
+    syncMode: 'Upsert' as 'Overwrite' | 'Upsert' | 'Append',
+    intervalMinutes: 15,
+    isEnabled: true,
+    webhookUrl: '',
+    webhookSecret: '',
+    notifyOnFailureOnly: false
+  };
+
+  // --- Universal Data Migration State ---
+  migSourceConnId = '';
+  migSourceDb = '';
+  migTargetConnId = '';
+  migTargetDb = '';
+  migSourceDbs: string[] = [];
+  migTargetDbs: string[] = [];
+  migScopePreset: 'schema_only' | 'schema_data' | 'schema_data_views' | 'everything' | 'custom' = 'everything';
+  migMigrateSchema = true;
+  migMigrateData = true;
+  migMigrateForeignKeys = true;
+  migMigrateIndexes = true;
+  migMigrateViews = true;
+  migMigrateStoredProcedures = true;
+  migMigrateFunctions = true;
+  migMigrateTriggers = true;
+  migPlanTab: 'tables' | 'objects' = 'tables';
+  migConflictMode: 'CreateIfNotExists' | 'DropAndRecreate' | 'TruncateAndLoad' | 'AppendOnly' = 'DropAndRecreate';
+  migBatchSize = 500;
+  migContinueOnError = true;
+  migPlan: MigrationPlanResult | null = null;
+  isPlanningMigration = false;
+  migExecResult: ExecuteMigrationResult | null = null;
+  isExecutingMigration = false;
+  migLiveProgress: MigrationProgress | null = null;
+  migActiveJobId: string | null = null;
+  private migPollHandle: any = null;
+  private migClockHandle: any = null;
+  migStartedAtMs = 0;
+  migElapsedDisplayMs = 0;
+  migHistory: MigrationJobHistory[] = [];
+  migShowDdlPreview = false;
+  migShowNewDbInput = false;
+  migNewTargetDbName = '';
+  isCreatingTargetDb = false;
+
+  // --- Create Database on Connected Server (Sidebar) ---
+  showCreateDbModal = false;
+  newServerDbName = '';
+  isCreatingServerDb = false;
+  createServerDbError = '';
+  createDbCloneEnabled = false;
+  createDbCloneSourceConnId = '';
+  createDbCloneSourceDb = '';
+  createDbCloneSourceDbs: string[] = [];
+
+  // --- AI Schema Relation Suggestions State ---
+  showAiRelationsModal = false;
+  isSuggestingRelations = false;
+  isApplyingRelations = false;
+  aiRelationsResponse: CopilotSuggestRelationsResponse | null = null;
+  aiRelationsApplyResult: { success: boolean; appliedCount: number; failedCount: number; message: string; details: string[] } | null = null;
 
   runQuery(): void {
     if (!this.selectedConnection || !this.queryText.trim()) return;
@@ -1610,6 +1831,7 @@ export class AppComponent implements OnInit {
 
     this.isExecutingQuery = true;
     this.queryResult = null;
+    this.editorCopilotSuggestion = null;
 
     this.apiService.executeQuery({
       connectionId: this.selectedConnection.id,
@@ -1645,65 +1867,62 @@ export class AppComponent implements OnInit {
   }
 
   autoFixEditorQuery(): void {
-    if (!this.selectedConnection || !this.queryText.trim()) return;
+    if (!this.selectedConnection) {
+      this.showPopupNotification('No connection', 'Select a database connection first so AI can inspect its tables.', 'info');
+      return;
+    }
     this.isAutoFixingQuery = true;
 
-    // Detect target table from query or selectedTable or default
-    const tableMatch = this.queryText.match(/\bFROM\s+["`\[]?([a-zA-Z0-9_]+)["`\]]?/i);
-    const targetTable = tableMatch ? tableMatch[1] : (this.selectedTable || (this.exportTableList.length > 0 ? this.exportTableList[0].tableName : 'Products'));
     const connId = this.selectedConnection.id;
     const dbName = this.selectedDatabase || this.selectedConnection.databaseName || '';
+    const tableMatch = this.queryText.match(/\bFROM\s+(?:["`\[]?[a-zA-Z0-9_]+["`\]]?\s*\.\s*)?["`\[]?([a-zA-Z0-9_]+)["`\]]?/i);
+    const targetTable = tableMatch ? tableMatch[1] : (this.selectedTable || '');
+    this.editorCopilotSuggestion = null;
 
-    const executeFix = (cols: ColumnSchema[]) => {
-      const payload = {
-        connectionId: connId,
-        databaseType: this.getDbTypeName(this.selectedConnection?.databaseType || 1),
-        databaseName: dbName,
-        tableName: targetTable,
-        failedQuery: this.queryText,
-        errorMessage: this.queryResult?.errorMessage || 'SQL dialect syntax error or column reference mismatch',
-        availableColumns: cols
-      };
+    // Pass full connection context; the backend live-introspects ALL databases, tables, columns, FKs, and sample values.
+    const schemaTablesFallback = (this.tables || []).map(t => ({
+      tableName: t.tableName,
+      schemaName: t.schemaName,
+      tableType: t.tableType,
+      columns: t.tableName === this.selectedTable ? (this.columns || []) : []
+    }));
 
-      this.apiService.copilotAutoFix(payload).subscribe({
-        next: (res) => {
-          this.isAutoFixingQuery = false;
-          if (res && res.fixedQuery) {
-            this.editorCopilotSuggestion = res;
-          } else {
-            this.showPopupNotification('Copilot Notice', 'Could not determine automated fix for this query pattern.', 'info');
-          }
-          try { this.cdr.detectChanges(); } catch (e) {}
-        },
-        error: () => {
-          this.isAutoFixingQuery = false;
-          let fixedSql = this.queryText;
-          if (fixedSql.toLowerCase().includes('top')) {
-            fixedSql = fixedSql.replace(/SELECT\s+TOP\s*\(?(\d+)\)?/i, 'SELECT').trim();
-            fixedSql = fixedSql.replace(/;?\s*$/, ' LIMIT 5;');
-          }
-          if (fixedSql.toLowerCase().includes('unit_price') || fixedSql.toLowerCase().includes('unitprice')) {
-            fixedSql = fixedSql.replace(/\bunit_?price\b/gi, 'Price');
-          }
-          this.editorCopilotSuggestion = {
-            fixedQuery: fixedSql,
-            explanation: 'Gemini Copilot Auto-Fix: Converted T-SQL syntax to standard SQLite/PostgreSQL dialect and mapped column references.',
-            usedEngine: 'AutonomousSchemaReflectionEngine'
-          };
-          try { this.cdr.detectChanges(); } catch (e) {}
-        }
-      });
+    const payload = {
+      connectionId: connId,
+      databaseType: this.getDbTypeName(this.selectedConnection.databaseType),
+      databaseName: dbName,
+      tableName: targetTable,
+      failedQuery: this.queryText,
+      errorMessage: this.queryResult && !this.queryResult.success ? this.queryResult.errorMessage : '',
+      availableColumns: this.columns || [],
+      availableDatabases: this.databases || [],
+      schemaTables: schemaTablesFallback,
+      apiKey: this.copilotApiKeyOverride?.trim() || undefined
     };
 
     try { this.cdr.detectChanges(); } catch (e) {}
-    if (this.apiConnected) {
-      this.apiService.getColumns(connId, dbName, targetTable).subscribe({
-        next: (cols) => executeFix(cols || []),
-        error: () => executeFix([])
-      });
-    } else {
-      executeFix([]);
-    }
+
+    this.apiService.copilotAutoFix(payload).subscribe({
+      next: (res: CopilotSuggestion) => {
+        this.isAutoFixingQuery = false;
+        if (res && res.fixedQuery) {
+          this.editorCopilotSuggestion = res;
+        } else {
+          this.showPopupNotification('Copilot Notice', res?.error || 'Could not determine automated SQL for this input.', 'info');
+        }
+        try { this.cdr.detectChanges(); } catch (e) {}
+      },
+      error: (err) => {
+        this.isAutoFixingQuery = false;
+        this.showPopupNotification('Copilot unavailable', err?.error?.detail || 'Could not reach the query assistant service. Ensure the backend is running.', 'warning');
+        try { this.cdr.detectChanges(); } catch (e) {}
+      }
+    });
+  }
+
+  dismissEditorSuggestion(): void {
+    this.editorCopilotSuggestion = null;
+    try { this.cdr.detectChanges(); } catch (e) {}
   }
 
   applyEditorFixAndRun(): void {
@@ -1722,7 +1941,7 @@ export class AppComponent implements OnInit {
   }
 
   // --- Data View Page ---
-  switchTab(tab: 'query' | 'data' | 'audit' | 'erdiagram' | 'admin' | 'reporting'): void {
+  switchTab(tab: 'query' | 'data' | 'audit' | 'erdiagram' | 'admin' | 'reporting' | 'bridge' | 'migration'): void {
     this.activeTab = tab;
     if (tab === 'data' && this.selectedTable) {
       this.loadTableData();
@@ -1734,6 +1953,10 @@ export class AppComponent implements OnInit {
       this.loadAdminData();
     } else if (tab === 'reporting') {
       this.loadAnalytics();
+    } else if (tab === 'bridge') {
+      this.initBridgeWorkspace();
+    } else if (tab === 'migration') {
+      this.initMigrationWorkspace();
     }
   }
 
@@ -1976,7 +2199,7 @@ export class AppComponent implements OnInit {
       if (this.selectedDatabase) {
         const obj: Record<string, any> = {};
         this.widgetCanvasState.forEach((val, key) => obj[key] = val);
-        localStorage.setItem('wb_layout_' + this.selectedDatabase, JSON.stringify(obj));
+        localStorage.setItem('wb_layout_' + (this.activeBiScopeKey || this.selectedDatabase), JSON.stringify(obj));
       }
     }
   }
@@ -2882,7 +3105,7 @@ export class AppComponent implements OnInit {
       if (this.selectedDatabase) {
         const layoutObj: Record<string, any> = {};
         this.widgetCanvasState.forEach((val, key) => layoutObj[key] = val);
-        localStorage.setItem('wb_layout_' + this.selectedDatabase, JSON.stringify(layoutObj));
+        localStorage.setItem('wb_layout_' + (this.activeBiScopeKey || this.selectedDatabase), JSON.stringify(layoutObj));
       }
       this.saveDashboardPagesToStorage();
     }
@@ -2893,8 +3116,52 @@ export class AppComponent implements OnInit {
   resetWhiteboardLayout(): void {
     this.widgetCanvasState.clear();
     if (this.selectedDatabase) {
-      localStorage.removeItem('wb_layout_' + this.selectedDatabase);
+      localStorage.removeItem('wb_layout_' + (this.activeBiScopeKey || this.selectedDatabase));
     }
+  }
+
+  activeBiScopeKey = '';
+
+  getBiScopeKey(connId?: string, dbName?: string): string {
+    const c = (connId ?? this.selectedConnection?.id ?? '').trim();
+    const d = (dbName ?? this.selectedDatabase ?? '').trim().toLowerCase();
+    if (!c || !d) return '';
+    return `bi_ws__${c}__${d}`;
+  }
+
+  private isStoreHubDemoConnection(): boolean {
+    const name = (this.selectedConnection?.name || '').toLowerCase();
+    return name.includes('storehub') && Number(this.selectedConnection?.databaseType) === DatabaseType.Sqlite;
+  }
+
+  switchBiWorkspaceToActiveScope(): void {
+    const newKey = this.getBiScopeKey();
+    if (!newKey) return;
+    if (newKey === this.activeBiScopeKey) return;
+
+    // 1. Save outgoing workspace before clearing
+    if (this.activeBiScopeKey) {
+      this.saveDashboardPagesToStorage();
+    }
+
+    // 2. Clear all in-memory BI canvas state so zero visuals leak from previous DB / connection
+    this.savedReports = [];
+    this.widgetDataMap.clear();
+    this.widgetErrorMap.clear();
+    this.widgetLoadingMap.clear();
+    this.widgetCanvasState.clear();
+    this.selectedWidgetId = null;
+    this.dashboardPages = [{ id: 'page-1', name: 'Page 1', order: 1 }];
+    this.activePageId = 'page-1';
+    this.dashboardSaveSlots = [];
+    this.activeSlotId = null;
+    this.dashboardFileName = `${this.getShortDbName(this.selectedDatabase) || 'Database'}_BI`;
+
+    // 3. Switch active scope & load any existing dashboard saved for THIS (connection, database)
+    this.activeBiScopeKey = newKey;
+    this.loadDashboardPagesFromStorage();
+    this.loadSaveSlotsFromStorage();
+    try { this.cdr.detectChanges(); } catch (e) {}
   }
 
   parseReportMetadata(report: Report): Report {
@@ -2911,6 +3178,8 @@ export class AppComponent implements OnInit {
           sortDirection: meta.sortDirection || report.sortDirection,
           valueFormat: meta.valueFormat || report.valueFormat,
           pageId: meta.pageId || 'page-1',
+          connectionId: meta.connectionId || report.connectionId,
+          databaseName: meta.databaseName || report.databaseName,
           formatting: meta.formatting || report.formatting,
           analytics: meta.analytics || report.analytics
         };
@@ -2920,16 +3189,36 @@ export class AppComponent implements OnInit {
   }
 
   loadAnalytics(): void {
-    const connId = this.selectedConnection?.id;
-    this.apiService.getDashboardAnalytics(connId).subscribe({
+    this.switchBiWorkspaceToActiveScope();
+    const connId = this.selectedConnection?.id || '';
+    const dbName = this.selectedDatabase || '';
+    const scopeAtRequest = this.getBiScopeKey(connId, dbName);
+    const isDemoConn = this.isStoreHubDemoConnection();
+
+    this.apiService.getDashboardAnalytics(connId || undefined).subscribe({
       next: (data) => {
+        // Ignore stale responses if the user already switched connection/database
+        if (scopeAtRequest && this.getBiScopeKey() !== scopeAtRequest) return;
+
         this.dashboardAnalytics = data;
         this.telemetryMetrics = data.telemetry;
 
-        const backendReports = (data.savedReports || []).map(r => this.parseReportMetadata(r));
+        // Strictly filter backend savedReports to THIS (connectionId, databaseName)!
+        // Untyped seeded demo reports ONLY appear on the StoreHub SQLite Demo DB.
+        const scopedBackendReports = (data.savedReports || [])
+          .map(r => this.parseReportMetadata(r))
+          .filter(r => {
+            if (r.connectionId || r.databaseName) {
+              const connMatch = !r.connectionId || r.connectionId.toLowerCase() === connId.toLowerCase();
+              const dbMatch = !r.databaseName || r.databaseName.toLowerCase() === dbName.toLowerCase();
+              return connMatch && dbMatch;
+            }
+            return isDemoConn;
+          });
+
         if (this.savedReports && this.savedReports.length > 0) {
           const localMap = new Map<string, Report>(this.savedReports.map(r => [r.id, r]));
-          backendReports.forEach(br => {
+          scopedBackendReports.forEach(br => {
             if (localMap.has(br.id)) {
               const local = localMap.get(br.id)!;
               localMap.set(br.id, {
@@ -2946,22 +3235,22 @@ export class AppComponent implements OnInit {
           });
           this.savedReports = Array.from(localMap.values());
         } else {
-          this.savedReports = backendReports;
+          this.savedReports = scopedBackendReports;
         }
 
-        // Load saved whiteboard layout positions
-        if (this.selectedDatabase) {
-          const saved = localStorage.getItem('wb_layout_' + this.selectedDatabase);
-          if (saved) {
-            try {
-              const obj = JSON.parse(saved);
-              Object.keys(obj).forEach(k => this.widgetCanvasState.set(k, obj[k]));
-            } catch {}
-          }
+        // Load saved whiteboard layout positions scoped to this (connection, database)
+        const scopedLayoutKey = `wb_layout_${scopeAtRequest || this.selectedDatabase}`;
+        const saved = localStorage.getItem(scopedLayoutKey);
+        if (saved) {
+          try {
+            const obj = JSON.parse(saved);
+            Object.keys(obj).forEach(k => this.widgetCanvasState.set(k, obj[k]));
+          } catch {}
         }
 
-        // Execute queries for all BI widgets in parallel
+        // Execute queries ONLY for this database's own BI widgets
         this.savedReports.forEach(r => this.refreshWidgetData(r));
+        try { this.cdr.detectChanges(); } catch (e) {}
       },
       error: (err) => console.error('Failed to load analytics', err)
     });
@@ -3173,7 +3462,9 @@ export class AppComponent implements OnInit {
         topN: this.newReportForm.topN,
         sortDirection: this.newReportForm.sortDirection,
         valueFormat: this.newReportForm.valueFormat,
-        pageId: this.activePageId
+        pageId: this.activePageId,
+        connectionId: this.selectedConnection?.id || '',
+        databaseName: this.selectedDatabase || ''
       };
 
       const requestPayload: CreateReportRequest = {
@@ -3333,6 +3624,8 @@ export class AppComponent implements OnInit {
       sortDirection: rep.sortDirection,
       valueFormat: rep.valueFormat,
       pageId: rep.pageId || this.activePageId,
+      connectionId: rep.connectionId || this.selectedConnection?.id || '',
+      databaseName: rep.databaseName || this.selectedDatabase || '',
       formatting: rep.formatting,
       analytics: rep.analytics
     };
@@ -4364,12 +4657,21 @@ export class AppComponent implements OnInit {
 
   loadSaveSlotsFromStorage(): void {
     try {
-      const raw = localStorage.getItem('dbms_dashboard_save_slots');
+      const scopeKey = this.activeBiScopeKey || this.getBiScopeKey();
+      if (!scopeKey) {
+        this.dashboardSaveSlots = [];
+        return;
+      }
+      const raw = localStorage.getItem(`${scopeKey}__slots`);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed)) {
           this.dashboardSaveSlots = parsed;
+        } else {
+          this.dashboardSaveSlots = [];
         }
+      } else {
+        this.dashboardSaveSlots = [];
       }
       if (this.dashboardSaveSlots.length === 0 && this.savedReports.length > 0) {
         const payload = this.buildDashboardPayload();
@@ -4395,7 +4697,9 @@ export class AppComponent implements OnInit {
 
   persistSaveSlots(): void {
     try {
-      localStorage.setItem('dbms_dashboard_save_slots', JSON.stringify(this.dashboardSaveSlots));
+      const scopeKey = this.activeBiScopeKey || this.getBiScopeKey();
+      if (!scopeKey) return;
+      localStorage.setItem(`${scopeKey}__slots`, JSON.stringify(this.dashboardSaveSlots));
     } catch (err) {
       console.warn('Failed to persist dashboard save slots', err);
     }
@@ -5210,7 +5514,9 @@ export class AppComponent implements OnInit {
           topN: orig.topN,
           sortDirection: orig.sortDirection,
           valueFormat: orig.valueFormat,
-          pageId: newPageId
+          pageId: newPageId,
+          connectionId: this.selectedConnection?.id || '',
+          databaseName: this.selectedDatabase || ''
         }),
         queryText: orig.queryText,
         widgetType: orig.widgetType,
@@ -5238,67 +5544,86 @@ export class AppComponent implements OnInit {
 
   saveDashboardPagesToStorage(): void {
     try {
-      localStorage.setItem('powerbi_dashboard_pages', JSON.stringify(this.dashboardPages));
-      localStorage.setItem('powerbi_active_page_id', this.activePageId);
-      localStorage.setItem('powerbi_dashboard_filename', this.dashboardFileName);
-      localStorage.setItem('powerbi_saved_reports', JSON.stringify(this.savedReports));
-      localStorage.setItem('powerbi_canvas_width', this.canvasSheetWidth.toString());
-      localStorage.setItem('powerbi_canvas_height', this.canvasSheetHeight.toString());
+      const scopeKey = this.activeBiScopeKey || this.getBiScopeKey();
+      if (!scopeKey) return;
 
       const layoutObj: Record<string, any> = {};
-      this.widgetCanvasState.forEach((val, key) => layoutObj[key] = val);
-      localStorage.setItem('powerbi_canvas_state', JSON.stringify(layoutObj));
+      this.widgetCanvasState.forEach((val, key) => (layoutObj[key] = val));
 
       const dataObj: Record<string, any> = {};
-      this.widgetDataMap.forEach((val, key) => dataObj[key] = val);
-      localStorage.setItem('powerbi_widget_data', JSON.stringify(dataObj));
+      this.widgetDataMap.forEach((val, key) => (dataObj[key] = val));
+
+      const scopedBundle = {
+        connectionId: this.selectedConnection?.id || '',
+        databaseName: this.selectedDatabase || '',
+        pages: this.dashboardPages,
+        activePageId: this.activePageId,
+        fileName: this.dashboardFileName,
+        savedReports: this.savedReports,
+        canvasWidth: this.canvasSheetWidth,
+        canvasHeight: this.canvasSheetHeight,
+        canvasState: layoutObj,
+        widgetData: dataObj,
+        updatedAt: new Date().toISOString()
+      };
+
+      localStorage.setItem(scopeKey, JSON.stringify(scopedBundle));
     } catch (e) {
-      console.warn('Failed to save dashboard to localStorage', e);
+      console.warn('Failed to save scoped BI dashboard to localStorage', e);
     }
   }
 
   loadDashboardPagesFromStorage(): void {
     try {
-      const pagesJson = localStorage.getItem('powerbi_dashboard_pages');
-      const activeId = localStorage.getItem('powerbi_active_page_id');
-      const savedName = localStorage.getItem('powerbi_dashboard_filename');
-      const reportsJson = localStorage.getItem('powerbi_saved_reports');
-      const layoutJson = localStorage.getItem('powerbi_canvas_state');
-      const dataJson = localStorage.getItem('powerbi_widget_data');
-      const savedWidth = localStorage.getItem('powerbi_canvas_width');
-      const savedHeight = localStorage.getItem('powerbi_canvas_height');
+      const scopeKey = this.activeBiScopeKey || this.getBiScopeKey();
+      if (!scopeKey) return;
 
-      if (savedWidth) this.canvasSheetWidth = parseInt(savedWidth, 10) || 1600;
-      if (savedHeight) this.canvasSheetHeight = parseInt(savedHeight, 10) || 900;
+      const raw = localStorage.getItem(scopeKey);
+      if (!raw) {
+        // Fresh database workspace: start clean with no leaked visuals from any other DB
+        this.dashboardPages = [{ id: 'page-1', name: 'Page 1', order: 1 }];
+        this.activePageId = 'page-1';
+        this.savedReports = [];
+        this.widgetCanvasState.clear();
+        this.widgetDataMap.clear();
+        this.widgetErrorMap.clear();
+        return;
+      }
 
-      if (savedName) {
-        this.dashboardFileName = savedName;
+      const bundle = JSON.parse(raw);
+      if (bundle.canvasWidth) this.canvasSheetWidth = parseInt(bundle.canvasWidth, 10) || 1600;
+      if (bundle.canvasHeight) this.canvasSheetHeight = parseInt(bundle.canvasHeight, 10) || 900;
+      if (bundle.fileName) this.dashboardFileName = bundle.fileName;
+
+      if (Array.isArray(bundle.pages) && bundle.pages.length > 0) {
+        this.dashboardPages = bundle.pages;
+      } else {
+        this.dashboardPages = [{ id: 'page-1', name: 'Page 1', order: 1 }];
       }
-      if (pagesJson) {
-        const pages = JSON.parse(pagesJson);
-        if (Array.isArray(pages) && pages.length > 0) {
-          this.dashboardPages = pages;
-        }
+
+      if (bundle.activePageId && this.dashboardPages.some(p => p.id === bundle.activePageId)) {
+        this.activePageId = bundle.activePageId;
+      } else {
+        this.activePageId = this.dashboardPages[0].id;
       }
-      if (activeId && this.dashboardPages.some(p => p.id === activeId)) {
-        this.activePageId = activeId;
+
+      if (Array.isArray(bundle.savedReports)) {
+        this.savedReports = bundle.savedReports.map((r: Report) => this.parseReportMetadata(r));
+      } else {
+        this.savedReports = [];
       }
-      if (reportsJson) {
-        const parsedReports: Report[] = JSON.parse(reportsJson);
-        if (Array.isArray(parsedReports) && parsedReports.length > 0) {
-          this.savedReports = parsedReports.map(r => this.parseReportMetadata(r));
-        }
+
+      this.widgetCanvasState.clear();
+      if (bundle.canvasState && typeof bundle.canvasState === 'object') {
+        Object.keys(bundle.canvasState).forEach(k => this.widgetCanvasState.set(k, bundle.canvasState[k]));
       }
-      if (layoutJson) {
-        const layoutObj = JSON.parse(layoutJson);
-        Object.keys(layoutObj).forEach(k => this.widgetCanvasState.set(k, layoutObj[k]));
-      }
-      if (dataJson) {
-        const dataObj = JSON.parse(dataJson);
-        Object.keys(dataObj).forEach(k => this.widgetDataMap.set(k, dataObj[k]));
+
+      this.widgetDataMap.clear();
+      if (bundle.widgetData && typeof bundle.widgetData === 'object') {
+        Object.keys(bundle.widgetData).forEach(k => this.widgetDataMap.set(k, bundle.widgetData[k]));
       }
     } catch (e) {
-      console.warn('Failed to load dashboard from localStorage', e);
+      console.warn('Failed to load scoped BI dashboard from localStorage', e);
     }
   }
 
@@ -5365,6 +5690,8 @@ export class AppComponent implements OnInit {
       categoryColumn: textCol,
       measureColumn: numCol,
       pageId: targetPageId,
+      connectionId: this.selectedConnection?.id || '',
+      databaseName: this.selectedDatabase || '',
       createdAt: new Date().toISOString()
     };
 
@@ -6895,5 +7222,1362 @@ export class AppComponent implements OnInit {
       case DatabaseType.Oracle: return 'tag-oracle';
       default: return 'tag-sqlite';
     }
+  }
+
+  // =========================================================================
+  // CROSS-DATABASE BRIDGE WORKSPACE METHODS
+  // =========================================================================
+
+  initBridgeWorkspace(): void {
+    this.loadBridges();
+  }
+
+  loadBridges(): void {
+    if (!this.apiConnected) return;
+    this.apiService.getBridges().subscribe({
+      next: (list: DatabaseBridge[]) => {
+        this.bridges = list || [];
+        if (this.bridges.length > 0 && !this.selectedBridge) {
+          this.selectBridge(this.bridges[0]);
+        } else if (this.selectedBridge) {
+          const refreshed = this.bridges.find(b => b.id === this.selectedBridge?.id);
+          if (refreshed) this.selectedBridge = refreshed;
+        }
+        try { this.cdr.detectChanges(); } catch (e) {}
+      },
+      error: (err) => console.error('Failed to load bridges', err)
+    });
+  }
+
+  selectBridge(bridge: DatabaseBridge): void {
+    this.selectedBridge = bridge;
+    this.bridgeHealth = null;
+    this.bridgeQueryResult = null;
+    this.bridgeSyncResult = null;
+    this.bridgeNativeScript = null;
+    this.bridgeSyncMappings = (bridge.tableMappings || []).map(m => ({ ...m, columnMappings: { ...(m.columnMappings || {}) } }));
+    this.selectedBridgeEndpoint = null;
+    this.bridgeEndpointTestResult = null;
+    this.webhookTestResult = null;
+    this.loadBridgeEndpointTables(bridge);
+    this.loadBridgeNativeScript();
+    this.loadBridgeVirtualEndpoints(bridge.id);
+    this.loadBridgeSchedules(bridge.id);
+  }
+
+  loadBridgeEndpointTables(bridge: DatabaseBridge): void {
+    this.bridgeSourceTables = [];
+    this.bridgeTargetTables = [];
+    this.bridgeSourceCols = [];
+    this.bridgeTargetCols = [];
+
+    this.apiService.getTables(bridge.sourceConnectionId, bridge.sourceDatabase).subscribe({
+      next: (tbls) => {
+        this.bridgeSourceTables = tbls || [];
+        if (this.bridgeSourceTables.length > 0) {
+          this.bridgeVisualJoin.sourceTable = this.bridgeSourceTables[0].tableName;
+          this.onBridgeVisualSourceTableChange();
+          this.refreshBridgeStarterSqlIfNeeded();
+        }
+        try { this.cdr.detectChanges(); } catch (e) {}
+      },
+      error: () => {}
+    });
+
+    this.apiService.getTables(bridge.targetConnectionId, bridge.targetDatabase).subscribe({
+      next: (tbls) => {
+        this.bridgeTargetTables = tbls || [];
+        if (this.bridgeTargetTables.length > 0) {
+          this.bridgeVisualJoin.targetTable = this.bridgeTargetTables[0].tableName;
+          this.onBridgeVisualTargetTableChange();
+          this.refreshBridgeStarterSqlIfNeeded();
+        }
+        try { this.cdr.detectChanges(); } catch (e) {}
+      },
+      error: () => {}
+    });
+  }
+
+  private refreshBridgeStarterSqlIfNeeded(): void {
+    const srcTables = this.bridgeSourceTables.map(t => t.tableName);
+    const tgtTables = this.bridgeTargetTables.map(t => t.tableName);
+    if (srcTables.length === 0 || tgtTables.length === 0) return;
+
+    // Keep the rich demo query if this bridge actually has Customers + AccountTiers
+    const hasDemoPair = srcTables.some(t => t.toLowerCase() === 'customers')
+      && tgtTables.some(t => t.toLowerCase() === 'accounttiers');
+    if (hasDemoPair) return;
+
+    // Check if the current federated SQL references tables that exist in this bridge
+    const sqlLower = (this.bridgeFederatedSql || '').toLowerCase();
+    const srcValid = srcTables.some(t => sqlLower.includes(`@source.${t.toLowerCase()}`) || sqlLower.includes(`@source."${t.toLowerCase()}"`));
+    const tgtValid = tgtTables.some(t => sqlLower.includes(`@target.${t.toLowerCase()}`) || sqlLower.includes(`@target."${t.toLowerCase()}"`));
+    if (srcValid && tgtValid) return;
+
+    // Auto-pick a matching table pair if both DBs share a table name, otherwise first table on each side
+    const commonTable = srcTables.find(st => tgtTables.some(tt => tt.toLowerCase() === st.toLowerCase()));
+    const srcPick = commonTable || srcTables[0];
+    const tgtPick = commonTable
+      ? (tgtTables.find(tt => tt.toLowerCase() === commonTable.toLowerCase()) || tgtTables[0])
+      : tgtTables[0];
+
+    this.bridgeFederatedSql =
+      `-- Auto-generated starter query for ${this.selectedBridge?.name || 'Active Bridge'}\n` +
+      `SELECT s.*, t.*\n` +
+      `FROM @source."${srcPick}" s\n` +
+      `LEFT JOIN @target."${tgtPick}" t ON 1 = 1\n` +
+      `LIMIT 50;`;
+  }
+
+  onBridgeVisualSourceTableChange(): void {
+    if (!this.selectedBridge || !this.bridgeVisualJoin.sourceTable) return;
+    this.apiService.getColumns(this.selectedBridge.sourceConnectionId, this.selectedBridge.sourceDatabase, this.bridgeVisualJoin.sourceTable).subscribe({
+      next: (cols) => {
+        this.bridgeSourceCols = cols || [];
+        if (this.bridgeSourceCols.length > 0) this.bridgeVisualJoin.sourceJoinColumn = this.bridgeSourceCols[0].columnName;
+        try { this.cdr.detectChanges(); } catch (e) {}
+      },
+      error: () => {}
+    });
+  }
+
+  onBridgeVisualTargetTableChange(): void {
+    if (!this.selectedBridge || !this.bridgeVisualJoin.targetTable) return;
+    this.apiService.getColumns(this.selectedBridge.targetConnectionId, this.selectedBridge.targetDatabase, this.bridgeVisualJoin.targetTable).subscribe({
+      next: (cols) => {
+        this.bridgeTargetCols = cols || [];
+        if (this.bridgeTargetCols.length > 0) this.bridgeVisualJoin.targetJoinColumn = this.bridgeTargetCols[0].columnName;
+        try { this.cdr.detectChanges(); } catch (e) {}
+      },
+      error: () => {}
+    });
+  }
+
+  openNewBridgeModal(): void {
+    const defaultSrc = this.connections.find(c => c.name.includes('StoreHub')) || this.connections[0];
+    const defaultTgt = this.connections.find(c => c.id !== defaultSrc?.id && c.name.includes('Warehouse'))
+      || this.connections.find(c => c.id !== defaultSrc?.id)
+      || defaultSrc;
+
+    this.bridgeForm = {
+      name: defaultSrc && defaultTgt ? `${this.getDbTypeName(defaultSrc.databaseType)} ↔ ${this.getDbTypeName(defaultTgt.databaseType)} Bridge` : 'New Cross-DB Bridge',
+      description: 'Heterogeneous federated query & sync bridge',
+      sourceConnectionId: defaultSrc?.id || '',
+      sourceDatabase: defaultSrc?.databaseName || '',
+      targetConnectionId: defaultTgt?.id || '',
+      targetDatabase: defaultTgt?.databaseName || '',
+      syncDirection: 'OneWay',
+      tableMappings: []
+    };
+    this.showBridgeFormModal = true;
+    this.onBridgeFormSourceConnChange();
+    this.onBridgeFormTargetConnChange();
+  }
+
+  onBridgeFormSourceConnChange(connId?: string): void {
+    if (connId !== undefined) this.bridgeForm.sourceConnectionId = connId;
+    if (!this.bridgeForm.sourceConnectionId) return;
+    const conn = this.connections.find(c => c.id === this.bridgeForm.sourceConnectionId);
+    const fallbackDb = conn?.databaseName || '';
+    this.bridgeForm.sourceDatabase = fallbackDb;
+    this.bridgeSourceDbs = fallbackDb ? [fallbackDb] : [];
+    const reqConnId = this.bridgeForm.sourceConnectionId;
+    this.apiService.getDatabases(reqConnId).subscribe({
+      next: (res) => {
+        if (this.bridgeForm.sourceConnectionId !== reqConnId) return;
+        const dbs = res.databases || [];
+        this.bridgeSourceDbs = dbs.length > 0 ? dbs : (fallbackDb ? [fallbackDb] : []);
+        if (this.bridgeSourceDbs.length > 0) {
+          if (res.activeDatabase && this.bridgeSourceDbs.includes(res.activeDatabase)) {
+            this.bridgeForm.sourceDatabase = res.activeDatabase;
+          } else if (this.selectedConnection?.id === reqConnId && this.selectedDatabase && this.bridgeSourceDbs.includes(this.selectedDatabase)) {
+            this.bridgeForm.sourceDatabase = this.selectedDatabase;
+          } else if (!this.bridgeSourceDbs.includes(this.bridgeForm.sourceDatabase)) {
+            this.bridgeForm.sourceDatabase = this.bridgeSourceDbs[0];
+          }
+        }
+        try { this.cdr.detectChanges(); } catch (e) {}
+      },
+      error: (err) => {
+        console.warn('Failed to fetch bridge source databases:', err);
+        try { this.cdr.detectChanges(); } catch (e) {}
+      }
+    });
+  }
+
+  onBridgeFormTargetConnChange(connId?: string): void {
+    if (connId !== undefined) this.bridgeForm.targetConnectionId = connId;
+    if (!this.bridgeForm.targetConnectionId) return;
+    const conn = this.connections.find(c => c.id === this.bridgeForm.targetConnectionId);
+    const fallbackDb = conn?.databaseName || '';
+    this.bridgeForm.targetDatabase = fallbackDb;
+    this.bridgeTargetDbs = fallbackDb ? [fallbackDb] : [];
+    const reqConnId = this.bridgeForm.targetConnectionId;
+    this.apiService.getDatabases(reqConnId).subscribe({
+      next: (res) => {
+        if (this.bridgeForm.targetConnectionId !== reqConnId) return;
+        const dbs = res.databases || [];
+        this.bridgeTargetDbs = dbs.length > 0 ? dbs : (fallbackDb ? [fallbackDb] : []);
+        if (this.bridgeTargetDbs.length > 0) {
+          if (res.activeDatabase && this.bridgeTargetDbs.includes(res.activeDatabase)) {
+            this.bridgeForm.targetDatabase = res.activeDatabase;
+          } else if (this.selectedConnection?.id === reqConnId && this.selectedDatabase && this.bridgeTargetDbs.includes(this.selectedDatabase)) {
+            this.bridgeForm.targetDatabase = this.selectedDatabase;
+          } else if (!this.bridgeTargetDbs.includes(this.bridgeForm.targetDatabase)) {
+            this.bridgeForm.targetDatabase = this.bridgeTargetDbs[0];
+          }
+        }
+        try { this.cdr.detectChanges(); } catch (e) {}
+      },
+      error: (err) => {
+        console.warn('Failed to fetch bridge target databases:', err);
+        try { this.cdr.detectChanges(); } catch (e) {}
+      }
+    });
+  }
+
+  saveBridge(): void {
+    if (!this.bridgeForm.name.trim() || !this.bridgeForm.sourceConnectionId || !this.bridgeForm.targetConnectionId) {
+      this.showPopupNotification('Missing details', 'Provide a bridge name and select both Source and Target connections.', 'warning');
+      return;
+    }
+    this.apiService.saveBridge(this.bridgeForm).subscribe({
+      next: (saved: DatabaseBridge) => {
+        this.showBridgeFormModal = false;
+        this.showPopupNotification('Bridge saved', `"${saved.name}" is ready for federated queries and sync.`, 'success');
+        this.loadBridges();
+        this.selectBridge(saved);
+      },
+      error: (err) => this.showPopupNotification('Bridge error', err?.error?.detail || err.message, 'danger')
+    });
+  }
+
+  deleteBridge(bridge: DatabaseBridge, event: Event): void {
+    event.stopPropagation();
+    this.apiService.deleteBridge(bridge.id).subscribe({
+      next: () => {
+        if (this.selectedBridge?.id === bridge.id) this.selectedBridge = null;
+        this.loadBridges();
+      },
+      error: (err) => this.showPopupNotification('Delete failed', err?.error?.detail || err.message, 'danger')
+    });
+  }
+
+  testSelectedBridgeHealth(): void {
+    if (!this.selectedBridge) return;
+    this.isTestingBridge = true;
+    this.bridgeHealth = null;
+    this.apiService.testBridgeHealth(this.selectedBridge.id).subscribe({
+      next: (res: BridgeHealthResult) => {
+        this.isTestingBridge = false;
+        this.bridgeHealth = res;
+        this.loadBridges();
+        try { this.cdr.detectChanges(); } catch (e) {}
+      },
+      error: (err) => {
+        this.isTestingBridge = false;
+        this.showPopupNotification('Health check error', err?.error?.detail || err.message, 'danger');
+        try { this.cdr.detectChanges(); } catch (e) {}
+      }
+    });
+  }
+
+  runBridgeFederatedQuery(): void {
+    if (!this.selectedBridge) return;
+    this.isRunningBridgeQuery = true;
+    this.bridgeQueryResult = null;
+
+    const payload: any = {
+      bridgeId: this.selectedBridge.id,
+      federatedSql: this.bridgeQueryMode === 'sql' ? this.bridgeFederatedSql : '',
+      visualJoin: this.bridgeQueryMode === 'visual' ? this.bridgeVisualJoin : undefined,
+      maxRowsPerSide: 5000,
+      resultMaxRows: 1000
+    };
+
+    this.apiService.executeBridgeFederatedQuery(payload).subscribe({
+      next: (res: BridgeFederatedQueryResult) => {
+        this.isRunningBridgeQuery = false;
+        this.bridgeQueryResult = res;
+        if (this.bridgeQueryMode === 'visual' && res.executedFederatedSql) {
+          this.bridgeFederatedSql = res.executedFederatedSql;
+        }
+        try { this.cdr.detectChanges(); } catch (e) {}
+      },
+      error: (err) => {
+        this.isRunningBridgeQuery = false;
+        this.showPopupNotification('Federated query failed', err?.error?.detail || err.message, 'danger');
+        try { this.cdr.detectChanges(); } catch (e) {}
+      }
+    });
+  }
+
+  addBridgeSyncMappingRow(): void {
+    const srcTbl = this.bridgeSourceTables[0]?.tableName || '';
+    this.bridgeSyncMappings.push({
+      sourceTable: srcTbl,
+      targetTable: srcTbl ? `${srcTbl}_Synced` : '',
+      keyColumn: 'Id',
+      columnMappings: {}
+    });
+  }
+
+  removeBridgeSyncMappingRow(idx: number): void {
+    this.bridgeSyncMappings.splice(idx, 1);
+  }
+
+  runBridgeSync(): void {
+    if (!this.selectedBridge) return;
+    this.isSyncingBridge = true;
+    this.bridgeSyncResult = null;
+
+    this.apiService.syncBridge(this.selectedBridge.id, {
+      syncMode: this.bridgeSyncMode,
+      direction: this.bridgeSyncDirection,
+      overrideMappings: this.bridgeSyncMappings.length > 0 ? this.bridgeSyncMappings : undefined,
+      batchSize: 500
+    }).subscribe({
+      next: (res: BridgeSyncResult) => {
+        this.isSyncingBridge = false;
+        this.bridgeSyncResult = res;
+        this.loadBridges();
+        this.loadBridgeEndpointTables(this.selectedBridge!);
+        this.showPopupNotification(
+          res.success ? 'Bridge sync complete' : 'Bridge sync completed with warnings',
+          res.message,
+          res.success ? 'success' : 'warning'
+        );
+        try { this.cdr.detectChanges(); } catch (e) {}
+      },
+      error: (err) => {
+        this.isSyncingBridge = false;
+        this.showPopupNotification('Sync failed', err?.error?.detail || err.message, 'danger');
+        try { this.cdr.detectChanges(); } catch (e) {}
+      }
+    });
+  }
+
+  loadBridgeNativeScript(): void {
+    if (!this.selectedBridge) return;
+    this.isLoadingBridgeScript = true;
+    this.apiService.getBridgeNativeScript({ bridgeId: this.selectedBridge.id }).subscribe({
+      next: (res: BridgeNativeScriptResult) => {
+        this.isLoadingBridgeScript = false;
+        this.bridgeNativeScript = res;
+        try { this.cdr.detectChanges(); } catch (e) {}
+      },
+      error: () => {
+        this.isLoadingBridgeScript = false;
+        try { this.cdr.detectChanges(); } catch (e) {}
+      }
+    });
+  }
+
+  copyTextToClipboard(text: string, label = 'Script'): void {
+    if (!text) return;
+    navigator.clipboard?.writeText(text).then(
+      () => this.showPopupNotification('Copied', `${label} copied to clipboard.`, 'success'),
+      () => {}
+    );
+  }
+
+  // =========================================================================
+  // ENTERPRISE BRIDGE API GATEWAY, SCHEDULER & WEBHOOK METHODS
+  // =========================================================================
+
+  get gatewayBaseOrigin(): string {
+    try {
+      return window.location.origin || 'http://localhost:5123';
+    } catch {
+      return 'http://localhost:5123';
+    }
+  }
+
+  getBridgeGatewayUrl(endpoint: BridgeEndpoint): string {
+    return `${this.gatewayBaseOrigin}/api/bridge/gateway/${endpoint.slug}`;
+  }
+
+  openPublishFederatedAsApi(): void {
+    if (!this.selectedBridge) return;
+    const defaultName = `${this.selectedBridge.name} Data Feed`;
+    const slug = defaultName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48);
+    this.bridgeEndpointForm = {
+      id: '',
+      name: defaultName,
+      slug,
+      description: 'Federated cross-DB API endpoint for enterprise apps',
+      federatedSql: this.bridgeFederatedSql || '',
+      maxRows: 1000
+    };
+    this.bridgeSubTab = 'api';
+    this.loadBridgeVirtualEndpoints(this.selectedBridge.id);
+  }
+
+  loadBridgeVirtualEndpoints(bridgeId?: string): void {
+    const id = bridgeId || this.selectedBridge?.id;
+    if (!id || !this.apiConnected) return;
+    this.isLoadingBridgeEndpoints = true;
+    this.apiService.getBridgeEndpoints(id).subscribe({
+      next: (list: BridgeEndpoint[]) => {
+        this.isLoadingBridgeEndpoints = false;
+        this.bridgeEndpoints = list || [];
+        if (this.selectedBridgeEndpoint) {
+          const refreshed = this.bridgeEndpoints.find(e => e.id === this.selectedBridgeEndpoint?.id);
+          this.selectedBridgeEndpoint = refreshed || this.bridgeEndpoints[0] || null;
+        } else if (this.bridgeEndpoints.length > 0) {
+          this.selectedBridgeEndpoint = this.bridgeEndpoints[0];
+        }
+        try { this.cdr.detectChanges(); } catch (e) {}
+      },
+      error: () => {
+        this.isLoadingBridgeEndpoints = false;
+        try { this.cdr.detectChanges(); } catch (e) {}
+      }
+    });
+  }
+
+  selectBridgeEndpoint(ep: BridgeEndpoint): void {
+    this.selectedBridgeEndpoint = ep;
+    this.bridgeEndpointTestResult = null;
+    this.bridgeEndpointRevealKey = false;
+    this.bridgeEndpointTestParams = {};
+    for (const p of (ep.parameters || [])) {
+      this.bridgeEndpointTestParams[p] = '';
+    }
+  }
+
+  onBridgeEndpointNameChange(): void {
+    if (!this.bridgeEndpointForm.id && this.bridgeEndpointForm.name) {
+      this.bridgeEndpointForm.slug = this.bridgeEndpointForm.name
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '')
+        .slice(0, 48);
+    }
+  }
+
+  saveBridgeVirtualEndpoint(): void {
+    if (!this.selectedBridge) return;
+    if (!this.bridgeEndpointForm.name.trim() || !this.bridgeEndpointForm.federatedSql.trim()) {
+      this.saveSuccessMessage = 'Provide an endpoint name and Federated SQL query.';
+      setTimeout(() => { this.saveSuccessMessage = null; }, 4000);
+      return;
+    }
+
+    this.isSavingBridgeEndpoint = true;
+    this.apiService.saveBridgeEndpoint({
+      id: this.bridgeEndpointForm.id || undefined,
+      bridgeId: this.selectedBridge.id,
+      name: this.bridgeEndpointForm.name.trim(),
+      slug: this.bridgeEndpointForm.slug.trim(),
+      description: this.bridgeEndpointForm.description.trim(),
+      federatedSql: this.bridgeEndpointForm.federatedSql.trim(),
+      maxRows: Number(this.bridgeEndpointForm.maxRows) || 1000,
+      isEnabled: true
+    }).subscribe({
+      next: (saved: BridgeEndpoint) => {
+        this.isSavingBridgeEndpoint = false;
+        this.bridgeEndpointForm = { id: '', name: '', slug: '', description: '', federatedSql: this.bridgeFederatedSql || '', maxRows: 1000 };
+        this.selectedBridgeEndpoint = saved;
+        this.loadBridgeVirtualEndpoints(this.selectedBridge!.id);
+        this.saveSuccessMessage = `✓ Published API endpoint /api/bridge/gateway/${saved.slug}`;
+        setTimeout(() => { this.saveSuccessMessage = null; }, 5000);
+        try { this.cdr.detectChanges(); } catch (e) {}
+      },
+      error: (err) => {
+        this.isSavingBridgeEndpoint = false;
+        this.showPopupNotification('Endpoint error', err?.error?.detail || err?.error?.message || err.message, 'danger');
+        try { this.cdr.detectChanges(); } catch (e) {}
+      }
+    });
+  }
+
+  rotateSelectedEndpointKey(ep: BridgeEndpoint): void {
+    this.apiService.rotateBridgeEndpointKey(ep.id).subscribe({
+      next: (updated: BridgeEndpoint) => {
+        this.selectedBridgeEndpoint = updated;
+        this.bridgeEndpointRevealKey = true;
+        this.loadBridgeVirtualEndpoints(this.selectedBridge?.id);
+        this.saveSuccessMessage = '✓ API key rotated. Update external clients with the new key.';
+        setTimeout(() => { this.saveSuccessMessage = null; }, 5000);
+        try { this.cdr.detectChanges(); } catch (e) {}
+      },
+      error: (err) => this.showPopupNotification('Rotate key failed', err?.error?.detail || err.message, 'danger')
+    });
+  }
+
+  toggleBridgeVirtualEndpoint(ep: BridgeEndpoint): void {
+    this.apiService.toggleBridgeEndpoint(ep.id, !ep.isEnabled).subscribe({
+      next: (updated: BridgeEndpoint) => {
+        if (this.selectedBridgeEndpoint?.id === updated.id) this.selectedBridgeEndpoint = updated;
+        this.loadBridgeVirtualEndpoints(this.selectedBridge?.id);
+        try { this.cdr.detectChanges(); } catch (e) {}
+      },
+      error: () => {}
+    });
+  }
+
+  deleteBridgeVirtualEndpoint(ep: BridgeEndpoint): void {
+    this.apiService.deleteBridgeEndpoint(ep.id).subscribe({
+      next: () => {
+        if (this.selectedBridgeEndpoint?.id === ep.id) this.selectedBridgeEndpoint = null;
+        this.loadBridgeVirtualEndpoints(this.selectedBridge?.id);
+        try { this.cdr.detectChanges(); } catch (e) {}
+      },
+      error: () => {}
+    });
+  }
+
+  testSelectedBridgeEndpoint(): void {
+    if (!this.selectedBridgeEndpoint) return;
+    this.isTestingBridgeEndpoint = true;
+    this.bridgeEndpointTestResult = null;
+
+    this.apiService.invokeBridgeGateway(
+      this.selectedBridgeEndpoint.slug,
+      this.selectedBridgeEndpoint.apiKey,
+      this.bridgeEndpointTestParams,
+      25
+    ).subscribe({
+      next: (res: BridgeGatewayResponse) => {
+        this.isTestingBridgeEndpoint = false;
+        this.bridgeEndpointTestResult = res;
+        this.loadBridgeVirtualEndpoints(this.selectedBridge?.id);
+        try { this.cdr.detectChanges(); } catch (e) {}
+      },
+      error: (err) => {
+        this.isTestingBridgeEndpoint = false;
+        this.bridgeEndpointTestResult = err?.error || {
+          success: false,
+          endpoint: this.selectedBridgeEndpoint!.slug,
+          endpointName: this.selectedBridgeEndpoint!.name,
+          bridgeId: this.selectedBridgeEndpoint!.bridgeId,
+          sourceEngine: '',
+          targetEngine: '',
+          rowsReturned: 0,
+          totalDurationMs: 0,
+          columns: [],
+          data: [],
+          errorMessage: err?.error?.errorMessage || err?.message || 'Gateway call failed.',
+          timestampUtc: new Date().toISOString()
+        };
+        try { this.cdr.detectChanges(); } catch (e) {}
+      }
+    });
+  }
+
+  getEndpointSnippet(ep: BridgeEndpoint, lang: 'curl' | 'csharp' | 'python' | 'node' | 'powerbi'): string {
+    const url = this.getBridgeGatewayUrl(ep);
+    const paramQs = (ep.parameters || []).length > 0
+      ? '?' + ep.parameters.map(p => `${p}=VALUE`).join('&')
+      : '?limit=100';
+    const fullUrl = `${url}${paramQs}`;
+    const key = ep.apiKey;
+
+    switch (lang) {
+      case 'curl':
+        return `curl -X GET "${fullUrl}" \\\n  -H "X-API-Key: ${key}" \\\n  -H "Accept: application/json"`;
+      case 'csharp':
+        return `using var http = new HttpClient();\nhttp.DefaultRequestHeaders.Add("X-API-Key", "${key}");\n\nvar response = await http.GetStringAsync("${fullUrl}");\nConsole.WriteLine(response);`;
+      case 'python':
+        return `import requests\n\nresp = requests.get(\n    "${fullUrl}",\n    headers={"X-API-Key": "${key}"},\n    timeout=30\n)\nresp.raise_for_status()\npayload = resp.json()\nprint(f"Loaded {payload['rowsReturned']} rows:", payload["data"][:5])`;
+      case 'node':
+        return `const res = await fetch("${fullUrl}", {\n  headers: { "X-API-Key": "${key}" }\n});\nconst { data, rowsReturned, totalDurationMs } = await res.json();\nconsole.log(\`Loaded \${rowsReturned} rows in \${totalDurationMs}ms\`, data);`;
+      case 'powerbi':
+        return `let\n    Source = Json.Document(\n        Web.Contents("${url}", [\n            Headers = [#"X-API-Key" = "${key}"]\n        ])\n    ),\n    DataList = Source[data],\n    AsTable = Table.FromRecords(DataList)\nin\n    AsTable`;
+    }
+  }
+
+  // --- Scheduled Auto-Sync & Webhooks ---
+
+  loadBridgeSchedules(bridgeId?: string): void {
+    const id = bridgeId || this.selectedBridge?.id;
+    if (!id || !this.apiConnected) return;
+    this.isLoadingBridgeSchedules = true;
+    this.apiService.getBridgeSchedules(id).subscribe({
+      next: (list: BridgeSyncSchedule[]) => {
+        this.isLoadingBridgeSchedules = false;
+        this.bridgeSchedules = list || [];
+        try { this.cdr.detectChanges(); } catch (e) {}
+      },
+      error: () => {
+        this.isLoadingBridgeSchedules = false;
+        try { this.cdr.detectChanges(); } catch (e) {}
+      }
+    });
+
+    this.apiService.getBridgeScheduleRuns(id).subscribe({
+      next: (runs: BridgeSyncRunLog[]) => {
+        this.bridgeScheduleRuns = runs || [];
+        try { this.cdr.detectChanges(); } catch (e) {}
+      },
+      error: () => {}
+    });
+  }
+
+  saveBridgeSchedule(): void {
+    if (!this.selectedBridge) return;
+    const name = this.bridgeScheduleForm.name.trim() || `${this.selectedBridge.name} Auto-Sync`;
+    this.isSavingBridgeSchedule = true;
+
+    this.apiService.saveBridgeSchedule({
+      id: this.bridgeScheduleForm.id || undefined,
+      bridgeId: this.selectedBridge.id,
+      name,
+      direction: this.bridgeScheduleForm.direction,
+      syncMode: this.bridgeScheduleForm.syncMode,
+      tableMappings: this.bridgeSyncMappings.length > 0 ? this.bridgeSyncMappings : [],
+      intervalMinutes: Math.max(1, Number(this.bridgeScheduleForm.intervalMinutes) || 15),
+      isEnabled: this.bridgeScheduleForm.isEnabled,
+      webhookUrl: this.bridgeScheduleForm.webhookUrl.trim(),
+      webhookSecret: this.bridgeScheduleForm.webhookSecret.trim(),
+      notifyOnFailureOnly: this.bridgeScheduleForm.notifyOnFailureOnly
+    }).subscribe({
+      next: () => {
+        this.isSavingBridgeSchedule = false;
+        this.bridgeScheduleForm.id = '';
+        this.bridgeScheduleForm.name = '';
+        this.loadBridgeSchedules(this.selectedBridge!.id);
+        this.saveSuccessMessage = `✓ Scheduled sync "${name}" saved and armed.`;
+        setTimeout(() => { this.saveSuccessMessage = null; }, 5000);
+        try { this.cdr.detectChanges(); } catch (e) {}
+      },
+      error: (err) => {
+        this.isSavingBridgeSchedule = false;
+        this.showPopupNotification('Schedule error', err?.error?.detail || err.message, 'danger');
+        try { this.cdr.detectChanges(); } catch (e) {}
+      }
+    });
+  }
+
+  toggleBridgeSchedule(sch: BridgeSyncSchedule): void {
+    this.apiService.toggleBridgeSchedule(sch.id, !sch.isEnabled).subscribe({
+      next: () => this.loadBridgeSchedules(this.selectedBridge?.id),
+      error: () => {}
+    });
+  }
+
+  runBridgeScheduleNow(sch: BridgeSyncSchedule): void {
+    this.runningScheduleId = sch.id;
+    this.apiService.runBridgeScheduleNow(sch.id).subscribe({
+      next: (runLog: BridgeSyncRunLog) => {
+        this.runningScheduleId = null;
+        this.loadBridgeSchedules(this.selectedBridge?.id);
+        this.loadBridges();
+        this.saveSuccessMessage = `✓ ${sch.name}: ${runLog.status} (${runLog.rowsSynced} rows in ${runLog.durationMs}ms)${runLog.webhookSent ? ` · Webhook HTTP ${runLog.webhookStatusCode}` : ''}`;
+        setTimeout(() => { this.saveSuccessMessage = null; }, 6000);
+        try { this.cdr.detectChanges(); } catch (e) {}
+      },
+      error: (err) => {
+        this.runningScheduleId = null;
+        this.showPopupNotification('Run failed', err?.error?.detail || err.message, 'danger');
+        try { this.cdr.detectChanges(); } catch (e) {}
+      }
+    });
+  }
+
+  deleteBridgeSchedule(sch: BridgeSyncSchedule): void {
+    this.apiService.deleteBridgeSchedule(sch.id).subscribe({
+      next: () => this.loadBridgeSchedules(this.selectedBridge?.id),
+      error: () => {}
+    });
+  }
+
+  useBuiltInWebhookEchoUrl(): void {
+    this.bridgeScheduleForm.webhookUrl = `${this.gatewayBaseOrigin}/api/bridge/webhooks/echo`;
+    if (!this.bridgeScheduleForm.webhookSecret) {
+      this.bridgeScheduleForm.webhookSecret = 'whsec_dbmsonline_demo';
+    }
+  }
+
+  testBridgeWebhookUrl(): void {
+    if (!this.bridgeScheduleForm.webhookUrl.trim()) {
+      this.webhookTestResult = { success: false, durationMs: 0, message: 'Enter a webhook URL first (or click "Use built-in test receiver").', responseSnippet: '' };
+      return;
+    }
+    this.isTestingWebhook = true;
+    this.webhookTestResult = null;
+    this.apiService.testBridgeWebhook({
+      webhookUrl: this.bridgeScheduleForm.webhookUrl.trim(),
+      webhookSecret: this.bridgeScheduleForm.webhookSecret.trim(),
+      bridgeId: this.selectedBridge?.id,
+      scheduleName: this.bridgeScheduleForm.name || this.selectedBridge?.name || 'Bridge Sync'
+    }).subscribe({
+      next: (res: TestWebhookResult) => {
+        this.isTestingWebhook = false;
+        this.webhookTestResult = res;
+        try { this.cdr.detectChanges(); } catch (e) {}
+      },
+      error: (err) => {
+        this.isTestingWebhook = false;
+        this.webhookTestResult = { success: false, durationMs: 0, message: err?.error?.detail || err.message, responseSnippet: '' };
+        try { this.cdr.detectChanges(); } catch (e) {}
+      }
+    });
+  }
+
+  formatIntervalHuman(mins: number): string {
+    if (mins < 60) return `Every ${mins} min`;
+    if (mins === 60) return 'Hourly';
+    if (mins % 1440 === 0) return mins === 1440 ? 'Daily' : `Every ${mins / 1440} days`;
+    if (mins % 60 === 0) return `Every ${mins / 60} hrs`;
+    return `Every ${mins} min`;
+  }
+
+  // =========================================================================
+  // UNIVERSAL ANY-TO-ANY DATA MIGRATION WORKSPACE METHODS
+  // =========================================================================
+
+  initMigrationWorkspace(): void {
+    if (!this.migSourceConnId && this.connections.length > 0) {
+      const defaultSrc = this.connections.find(c => c.name.includes('StoreHub')) || this.connections[0];
+      const defaultTgt = this.connections.find(c => c.id !== defaultSrc.id && c.name.includes('Warehouse'))
+        || this.connections.find(c => c.id !== defaultSrc.id)
+        || defaultSrc;
+
+      this.migSourceConnId = defaultSrc.id;
+      this.migTargetConnId = defaultTgt.id;
+      this.onMigSourceConnChange();
+      this.onMigTargetConnChange();
+    }
+    this.loadMigrationHistory();
+  }
+
+  getConnectionById(id: string): ConnectionResponse | undefined {
+    return this.connections.find(c => c.id === id);
+  }
+
+  onMigSourceConnChange(connId?: string): void {
+    if (connId !== undefined) this.migSourceConnId = connId;
+    this.migPlan = null;
+    this.migExecResult = null;
+    const conn = this.getConnectionById(this.migSourceConnId);
+    const fallbackDb = conn?.databaseName || '';
+    this.migSourceDb = fallbackDb;
+    this.migSourceDbs = fallbackDb ? [fallbackDb] : [];
+    if (!this.migSourceConnId) return;
+    const reqConnId = this.migSourceConnId;
+    this.apiService.getDatabases(reqConnId).subscribe({
+      next: (res) => {
+        if (this.migSourceConnId !== reqConnId) return;
+        const dbs = res.databases || [];
+        this.migSourceDbs = dbs.length > 0 ? dbs : (fallbackDb ? [fallbackDb] : []);
+        if (this.migSourceDbs.length > 0) {
+          if (this.selectedConnection?.id === reqConnId && this.selectedDatabase && this.migSourceDbs.includes(this.selectedDatabase)) {
+            this.migSourceDb = this.selectedDatabase;
+          } else if (res.activeDatabase && this.migSourceDbs.includes(res.activeDatabase)) {
+            this.migSourceDb = res.activeDatabase;
+          } else if (!this.migSourceDbs.includes(this.migSourceDb)) {
+            this.migSourceDb = this.migSourceDbs[0];
+          }
+        }
+        try { this.cdr.detectChanges(); } catch (e) {}
+      },
+      error: (err) => {
+        console.warn('Failed to fetch migration source databases:', err);
+        try { this.cdr.detectChanges(); } catch (e) {}
+      }
+    });
+  }
+
+  onMigTargetConnChange(connId?: string): void {
+    if (connId !== undefined) this.migTargetConnId = connId;
+    this.migPlan = null;
+    this.migExecResult = null;
+    const conn = this.getConnectionById(this.migTargetConnId);
+    const fallbackDb = conn?.databaseName || '';
+    this.migTargetDb = fallbackDb;
+    this.migTargetDbs = fallbackDb ? [fallbackDb] : [];
+    if (!this.migTargetConnId) return;
+    const reqConnId = this.migTargetConnId;
+    this.apiService.getDatabases(reqConnId).subscribe({
+      next: (res) => {
+        if (this.migTargetConnId !== reqConnId) return;
+        const dbs = res.databases || [];
+        this.migTargetDbs = dbs.length > 0 ? dbs : (fallbackDb ? [fallbackDb] : []);
+        if (this.migTargetDbs.length > 0) {
+          if (this.selectedConnection?.id === reqConnId && this.selectedDatabase && this.migTargetDbs.includes(this.selectedDatabase)) {
+            this.migTargetDb = this.selectedDatabase;
+          } else if (res.activeDatabase && this.migTargetDbs.includes(res.activeDatabase)) {
+            this.migTargetDb = res.activeDatabase;
+          } else if (!this.migTargetDbs.includes(this.migTargetDb)) {
+            this.migTargetDb = this.migTargetDbs[0];
+          }
+        }
+        try { this.cdr.detectChanges(); } catch (e) {}
+      },
+      error: (err) => {
+        console.warn('Failed to fetch migration target databases:', err);
+        try { this.cdr.detectChanges(); } catch (e) {}
+      }
+    });
+  }
+
+  analyzeMigrationPlan(): void {
+    if (!this.migSourceConnId || !this.migTargetConnId) {
+      this.showPopupNotification('Select endpoints', 'Choose both Source and Target connections first.', 'warning');
+      return;
+    }
+    this.isPlanningMigration = true;
+    this.migPlan = null;
+    this.migExecResult = null;
+
+    this.apiService.createMigrationPlan({
+      sourceConnectionId: this.migSourceConnId,
+      sourceDatabase: this.migSourceDb,
+      targetConnectionId: this.migTargetConnId,
+      targetDatabase: this.migTargetDb
+    }).subscribe({
+      next: (res: MigrationPlanResult) => {
+        this.isPlanningMigration = false;
+        this.migPlan = res;
+        this.migPlanTab = 'tables';
+        this.syncPlanObjectsWithScope();
+        if (!res.success) {
+          this.showPopupNotification('Plan analysis error', res.errorMessage || 'Could not inspect source schema.', 'danger');
+        }
+        try { this.cdr.detectChanges(); } catch (e) {}
+      },
+      error: (err) => {
+        this.isPlanningMigration = false;
+        this.showPopupNotification('Plan analysis failed', err?.error?.detail || err.message, 'danger');
+        try { this.cdr.detectChanges(); } catch (e) {}
+      }
+    });
+  }
+
+  toggleAllMigrationTables(checked: boolean): void {
+    if (!this.migPlan) return;
+    this.migPlan.tables.forEach(t => (t.selected = checked));
+  }
+
+  get selectedMigrationTablesCount(): number {
+    return this.migPlan?.tables?.filter(t => t.selected).length || 0;
+  }
+
+  openCreateDbModal(): void {
+    if (!this.selectedConnection) return;
+    this.newServerDbName = '';
+    this.createServerDbError = '';
+    this.createDbCloneEnabled = false;
+    this.createDbCloneSourceConnId = this.selectedConnection.id;
+    this.createDbCloneSourceDbs = [...(this.databases || [])];
+    this.createDbCloneSourceDb = this.selectedDatabase || this.createDbCloneSourceDbs[0] || '';
+    this.showCreateDbModal = true;
+  }
+
+  onCreateDbCloneSourceConnChange(connId: string): void {
+    this.createDbCloneSourceConnId = connId;
+    const conn = this.getConnectionById(connId);
+    this.createDbCloneSourceDb = conn?.databaseName || '';
+    this.createDbCloneSourceDbs = conn?.databaseName ? [conn.databaseName] : [];
+    if (!connId) return;
+    this.apiService.getDatabases(connId).subscribe({
+      next: (res) => {
+        if (this.createDbCloneSourceConnId !== connId) return;
+        const dbs = res.databases || [];
+        this.createDbCloneSourceDbs = dbs;
+        if (dbs.length > 0 && !dbs.includes(this.createDbCloneSourceDb)) {
+          this.createDbCloneSourceDb = (res.activeDatabase && dbs.includes(res.activeDatabase)) ? res.activeDatabase : dbs[0];
+        }
+        try { this.cdr.detectChanges(); } catch (e) {}
+      },
+      error: () => {}
+    });
+  }
+
+  createServerDatabase(): void {
+    if (!this.selectedConnection) return;
+    const dbName = (this.newServerDbName || '').trim();
+    if (!dbName) {
+      this.createServerDbError = 'Please enter a database name.';
+      return;
+    }
+
+    this.isCreatingServerDb = true;
+    this.createServerDbError = '';
+    const connId = this.selectedConnection.id;
+
+    this.apiService.createServerDatabase(connId, dbName).subscribe({
+      next: (res) => {
+        if (!res?.success) {
+          this.isCreatingServerDb = false;
+          this.createServerDbError = res?.message || 'Failed to create database on server.';
+          try { this.cdr.detectChanges(); } catch (e) {}
+          return;
+        }
+
+        const createdName = res.databaseName || dbName;
+
+        const finishAndSwitch = (toastTitle: string, toastMsg: string) => {
+          this.isCreatingServerDb = false;
+          this.showCreateDbModal = false;
+          this.showPopupNotification(toastTitle, toastMsg, 'success');
+          this.apiService.getDatabases(connId).subscribe({
+            next: (dbRes) => {
+              this.databases = dbRes.databases || [];
+              if (!this.databases.includes(createdName)) {
+                this.databases = [...this.databases, createdName];
+              }
+              this.selectedDatabase = createdName;
+              this.onDatabaseChange();
+              if (this.migSourceConnId === connId) this.onMigSourceConnChange(connId);
+              if (this.migTargetConnId === connId) this.onMigTargetConnChange(connId);
+              try { this.cdr.detectChanges(); } catch (e) {}
+            },
+            error: () => {}
+          });
+        };
+
+        // Optional: also copy all tables & data from selected source DB directly into the newly created DB!
+        if (this.createDbCloneEnabled && this.createDbCloneSourceConnId && this.createDbCloneSourceDb) {
+          this.apiService.executeMigration({
+            sourceConnectionId: this.createDbCloneSourceConnId,
+            sourceDatabase: this.createDbCloneSourceDb,
+            targetConnectionId: connId,
+            targetDatabase: createdName,
+            createTargetDatabaseIfNotExists: false,
+            migrateSchema: true,
+            migrateData: true,
+            conflictMode: 'CreateIfNotExists',
+            batchSize: 500,
+            continueOnError: true,
+            tables: []
+          }).subscribe({
+            next: (migRes: ExecuteMigrationResult) => {
+              finishAndSwitch(
+                'Database created & populated',
+                `Created "${createdName}" and migrated ${migRes.tablesSucceeded}/${migRes.tablesTotal} tables (${migRes.totalRowsMigrated} rows).`
+              );
+              this.loadMigrationHistory();
+            },
+            error: (err) => {
+              finishAndSwitch('Database created (data copy warning)', `Created "${createdName}", but data copy returned: ${err?.error?.detail || err.message}`);
+            }
+          });
+        } else {
+          finishAndSwitch('Database created', res.message || `Created "${createdName}" on server.`);
+        }
+      },
+      error: (err) => {
+        this.isCreatingServerDb = false;
+        this.createServerDbError = err?.error?.detail || err.message || 'Server error creating database.';
+        try { this.cdr.detectChanges(); } catch (e) {}
+      }
+    });
+  }
+
+  // =========================================================================
+  // AI SCHEMA RELATION DISCOVERY & APPLICATION (ER DIAGRAM)
+  // =========================================================================
+
+  suggestAiRelations(): void {
+    if (!this.selectedConnection || !this.selectedDatabase) {
+      this.showPopupNotification('No database selected', 'Select a connection and database first.', 'info');
+      return;
+    }
+
+    this.showAiRelationsModal = true;
+    this.isSuggestingRelations = true;
+    this.aiRelationsResponse = null;
+    this.aiRelationsApplyResult = null;
+    try { this.cdr.detectChanges(); } catch (e) {}
+
+    this.apiService.copilotSuggestRelations({
+      connectionId: this.selectedConnection.id,
+      databaseName: this.selectedDatabase,
+      databaseType: this.getDbTypeName(this.selectedConnection.databaseType),
+      apiKey: this.copilotApiKeyOverride?.trim() || undefined
+    }).subscribe({
+      next: (res: CopilotSuggestRelationsResponse) => {
+        this.isSuggestingRelations = false;
+        this.aiRelationsResponse = res;
+        try { this.cdr.detectChanges(); } catch (e) {}
+      },
+      error: (err) => {
+        this.isSuggestingRelations = false;
+        this.showPopupNotification('AI Relation Analysis failed', err?.error?.detail || err.message, 'danger');
+        try { this.cdr.detectChanges(); } catch (e) {}
+      }
+    });
+  }
+
+  get selectedAiRelationsCount(): number {
+    return this.aiRelationsResponse?.suggestions?.filter(s => s.selected).length || 0;
+  }
+
+  toggleAllAiRelations(checked: boolean): void {
+    if (!this.aiRelationsResponse?.suggestions) return;
+    this.aiRelationsResponse.suggestions.forEach(s => (s.selected = checked));
+  }
+
+  applyAiRelationsToDiagramOnly(): void {
+    const picked = (this.aiRelationsResponse?.suggestions || []).filter(s => s.selected);
+    if (picked.length === 0) return;
+
+    const existing = new Set(
+      this.tableRelations.map(r => `${r.fkTable}.${r.fkColumn}->${r.pkTable}.${r.pkColumn}`.toLowerCase())
+    );
+
+    const additions: TableRelation[] = [];
+    for (const s of picked) {
+      const key = `${s.fkTable}.${s.fkColumn}->${s.pkTable}.${s.pkColumn}`.toLowerCase();
+      if (!existing.has(key)) {
+        existing.add(key);
+        additions.push({
+          fkTable: s.fkTable,
+          fkColumn: s.fkColumn,
+          pkTable: s.pkTable,
+          pkColumn: s.pkColumn,
+          constraintName: s.constraintName,
+          cardinality: s.cardinality || '1:N'
+        });
+      }
+    }
+
+    this.tableRelations = [...this.tableRelations, ...additions];
+    this.saveCustomRelations();
+    this.showAiRelationsModal = false;
+    this.showPopupNotification('Diagram updated', `Added ${additions.length} AI-suggested relationship(s) to the ER diagram.`, 'success');
+    try { this.cdr.detectChanges(); } catch (e) {}
+  }
+
+  applyAiRelationsToDatabase(): void {
+    if (!this.selectedConnection || !this.selectedDatabase) return;
+    const picked = (this.aiRelationsResponse?.suggestions || []).filter(s => s.selected);
+    if (picked.length === 0) return;
+
+    this.isApplyingRelations = true;
+    this.aiRelationsApplyResult = null;
+
+    this.apiService.copilotApplyRelations({
+      connectionId: this.selectedConnection.id,
+      databaseName: this.selectedDatabase,
+      relations: picked
+    }).subscribe({
+      next: (res) => {
+        this.isApplyingRelations = false;
+        this.aiRelationsApplyResult = res;
+
+        // Clear any stale custom_rels override so real DB relations load cleanly, then reload
+        localStorage.removeItem('custom_rels_' + this.selectedDatabase);
+        this.loadRelations();
+        this.loadTables();
+
+        // For SQLite/MongoDB or visual fallback, also draw on diagram
+        if (this.selectedConnection?.databaseType === DatabaseType.Sqlite || this.selectedConnection?.databaseType === DatabaseType.MongoDb) {
+          this.applyAiRelationsToDiagramOnly();
+        } else if (res?.failedCount === 0) {
+          this.showAiRelationsModal = false;
+          this.showPopupNotification('Foreign keys created', res.message, 'success');
+        }
+        try { this.cdr.detectChanges(); } catch (e) {}
+      },
+      error: (err) => {
+        this.isApplyingRelations = false;
+        this.showPopupNotification('Apply failed', err?.error?.detail || err.message, 'danger');
+        try { this.cdr.detectChanges(); } catch (e) {}
+      }
+    });
+  }
+
+  browseMigratedTargetDb(): void {
+    const tgtConn = this.getConnectionById(this.migTargetConnId);
+    if (!tgtConn) return;
+    this.selectedConnection = tgtConn;
+    this.apiService.getDatabases(tgtConn.id).subscribe({
+      next: (res) => {
+        this.databases = res.databases || [];
+        this.selectedDatabase = this.migTargetDb || res.activeDatabase || this.databases[0] || '';
+        this.loadTables();
+        this.switchTab('data');
+        try { this.cdr.detectChanges(); } catch (e) {}
+      },
+      error: () => {}
+    });
+  }
+
+  openMigNewTargetDb(): void {
+    this.migShowNewDbInput = !this.migShowNewDbInput;
+    if (this.migShowNewDbInput) {
+      // Pre-fill with the clean Source Database name (e.g., Adtech_Technical_Portal)
+      const shortSrc = this.getShortDbName(this.migSourceDb || '');
+      this.migNewTargetDbName = shortSrc.replace(/\.db$/i, '') || 'migrated_db';
+    }
+  }
+
+  createMigTargetDatabase(): void {
+    const dbName = (this.migNewTargetDbName || '').trim();
+    if (!this.migTargetConnId || !dbName) {
+      this.showPopupNotification('Database name required', 'Enter a name for the new target database.', 'warning');
+      return;
+    }
+
+    this.isCreatingTargetDb = true;
+    this.apiService.createMigrationTargetDatabase({
+      connectionId: this.migTargetConnId,
+      databaseName: dbName
+    }).subscribe({
+      next: (res) => {
+        this.isCreatingTargetDb = false;
+        if (res?.success) {
+          this.migShowNewDbInput = false;
+          const createdName = res.databaseName || dbName;
+          if (!this.migTargetDbs.includes(createdName)) {
+            this.migTargetDbs = [...this.migTargetDbs, createdName];
+          }
+          this.migTargetDb = createdName;
+          this.showPopupNotification('Target database ready', res.message || `Created "${createdName}".`, 'success');
+          // Refresh full list from target server
+          this.apiService.getDatabases(this.migTargetConnId).subscribe({
+            next: (dbRes) => {
+              if (dbRes?.databases?.length) {
+                this.migTargetDbs = dbRes.databases;
+                if (this.migTargetDbs.includes(createdName)) {
+                  this.migTargetDb = createdName;
+                }
+              }
+              try { this.cdr.detectChanges(); } catch (e) {}
+            },
+            error: () => {}
+          });
+        } else {
+          this.showPopupNotification('Could not create database', res?.message || 'Target server rejected CREATE DATABASE.', 'danger');
+        }
+        try { this.cdr.detectChanges(); } catch (e) {}
+      },
+      error: (err) => {
+        this.isCreatingTargetDb = false;
+        this.showPopupNotification('Create DB failed', err?.error?.detail || err.message, 'danger');
+        try { this.cdr.detectChanges(); } catch (e) {}
+      }
+    });
+  }
+
+  applyMigrationScopePreset(preset: 'schema_only' | 'schema_data' | 'schema_data_views' | 'everything'): void {
+    this.migScopePreset = preset;
+    switch (preset) {
+      case 'schema_only':
+        this.migMigrateSchema = true;
+        this.migMigrateData = false;
+        this.migMigrateForeignKeys = true;
+        this.migMigrateIndexes = true;
+        this.migMigrateViews = false;
+        this.migMigrateStoredProcedures = false;
+        this.migMigrateFunctions = false;
+        this.migMigrateTriggers = false;
+        break;
+      case 'schema_data':
+        this.migMigrateSchema = true;
+        this.migMigrateData = true;
+        this.migMigrateForeignKeys = true;
+        this.migMigrateIndexes = false;
+        this.migMigrateViews = false;
+        this.migMigrateStoredProcedures = false;
+        this.migMigrateFunctions = false;
+        this.migMigrateTriggers = false;
+        break;
+      case 'schema_data_views':
+        this.migMigrateSchema = true;
+        this.migMigrateData = true;
+        this.migMigrateForeignKeys = true;
+        this.migMigrateIndexes = true;
+        this.migMigrateViews = true;
+        this.migMigrateStoredProcedures = false;
+        this.migMigrateFunctions = false;
+        this.migMigrateTriggers = false;
+        break;
+      case 'everything':
+        this.migMigrateSchema = true;
+        this.migMigrateData = true;
+        this.migMigrateForeignKeys = true;
+        this.migMigrateIndexes = true;
+        this.migMigrateViews = true;
+        this.migMigrateStoredProcedures = true;
+        this.migMigrateFunctions = true;
+        this.migMigrateTriggers = true;
+        break;
+    }
+    this.syncPlanObjectsWithScope();
+  }
+
+  onMigrationScopeCheckboxChange(): void {
+    if (this.migMigrateSchema && !this.migMigrateData && !this.migMigrateViews && !this.migMigrateStoredProcedures && !this.migMigrateFunctions && !this.migMigrateTriggers) {
+      this.migScopePreset = 'schema_only';
+    } else if (this.migMigrateSchema && this.migMigrateData && !this.migMigrateViews && !this.migMigrateStoredProcedures && !this.migMigrateFunctions && !this.migMigrateTriggers && !this.migMigrateIndexes) {
+      this.migScopePreset = 'schema_data';
+    } else if (this.migMigrateSchema && this.migMigrateData && this.migMigrateViews && !this.migMigrateStoredProcedures && !this.migMigrateFunctions && !this.migMigrateTriggers) {
+      this.migScopePreset = 'schema_data_views';
+    } else if (this.migMigrateSchema && this.migMigrateData && this.migMigrateForeignKeys && this.migMigrateIndexes && this.migMigrateViews && this.migMigrateStoredProcedures && this.migMigrateFunctions && this.migMigrateTriggers) {
+      this.migScopePreset = 'everything';
+    } else {
+      this.migScopePreset = 'custom';
+    }
+    this.syncPlanObjectsWithScope();
+  }
+
+  private syncPlanObjectsWithScope(): void {
+    if (!this.migPlan?.objects) return;
+    for (const obj of this.migPlan.objects) {
+      switch (obj.objectType) {
+        case 'Index': obj.selected = this.migMigrateIndexes; break;
+        case 'View': obj.selected = this.migMigrateViews; break;
+        case 'StoredProcedure': obj.selected = this.migMigrateStoredProcedures; break;
+        case 'Function': obj.selected = this.migMigrateFunctions; break;
+        case 'Trigger': obj.selected = this.migMigrateTriggers; break;
+      }
+    }
+  }
+
+  get selectedMigrationObjectsCount(): number {
+    return (this.migPlan?.objects || []).filter(o => o.selected).length;
+  }
+
+  toggleAllMigrationObjects(checked: boolean): void {
+    if (!this.migPlan?.objects) return;
+    this.migPlan.objects.forEach(o => (o.selected = checked));
+  }
+
+  executeMigrationJob(): void {
+    if (!this.migPlan || (this.selectedMigrationTablesCount === 0 && this.selectedMigrationObjectsCount === 0)) {
+      this.showPopupNotification('Nothing selected', 'Select at least one table or database object to migrate.', 'warning');
+      return;
+    }
+
+    this.stopMigrationTimers();
+    this.isExecutingMigration = true;
+    this.migExecResult = null;
+    this.migLiveProgress = null;
+    this.migStartedAtMs = Date.now();
+    this.migElapsedDisplayMs = 0;
+
+    this.apiService.startMigrationJob({
+      sourceConnectionId: this.migSourceConnId,
+      sourceDatabase: this.migSourceDb,
+      targetConnectionId: this.migTargetConnId,
+      targetDatabase: this.migTargetDb,
+      createTargetDatabaseIfNotExists: true,
+      migrateSchema: this.migMigrateSchema,
+      migrateData: this.migMigrateData,
+      migrateForeignKeys: this.migMigrateForeignKeys,
+      migrateIndexes: this.migMigrateIndexes,
+      migrateViews: this.migMigrateViews,
+      migrateStoredProcedures: this.migMigrateStoredProcedures,
+      migrateFunctions: this.migMigrateFunctions,
+      migrateTriggers: this.migMigrateTriggers,
+      conflictMode: this.migConflictMode,
+      batchSize: this.migBatchSize,
+      continueOnError: this.migContinueOnError,
+      tables: this.migPlan.tables,
+      objects: this.migPlan.objects || []
+    }).subscribe({
+      next: (initial: MigrationProgress) => {
+        this.migActiveJobId = initial.jobId;
+        this.migLiveProgress = initial;
+
+        // Smooth 1s live elapsed timer
+        this.migClockHandle = setInterval(() => {
+          if (this.isExecutingMigration) {
+            this.migElapsedDisplayMs = Date.now() - this.migStartedAtMs;
+            try { this.cdr.detectChanges(); } catch (e) {}
+          }
+        }, 500);
+
+        // Reliable 700ms progress sync alongside SignalR push
+        this.migPollHandle = setInterval(() => {
+          if (!this.migActiveJobId || !this.isExecutingMigration) return;
+          this.apiService.getMigrationProgress(this.migActiveJobId).subscribe({
+            next: (p: MigrationProgress) => this.handleMigrationProgressUpdate(p),
+            error: () => {}
+          });
+        }, 700);
+
+        try { this.cdr.detectChanges(); } catch (e) {}
+      },
+      error: (err) => {
+        this.isExecutingMigration = false;
+        this.stopMigrationTimers();
+        this.showPopupNotification('Migration start error', err?.error?.detail || err.message, 'danger');
+        try { this.cdr.detectChanges(); } catch (e) {}
+      }
+    });
+  }
+
+  handleMigrationProgressUpdate(progress: MigrationProgress): void {
+    if (!progress) return;
+    if (this.migActiveJobId && progress.jobId !== this.migActiveJobId) return;
+
+    this.migLiveProgress = progress;
+    if (progress.elapsedMs > 0) {
+      this.migElapsedDisplayMs = progress.elapsedMs;
+    }
+
+    if (progress.status !== 'Running') {
+      this.isExecutingMigration = false;
+      this.stopMigrationTimers();
+      if (progress.result) {
+        this.migExecResult = progress.result;
+      }
+      this.loadMigrationHistory();
+      this.saveSuccessMessage = progress.status === 'Failed'
+        ? progress.message
+        : `✓ ${progress.message}`;
+      setTimeout(() => { this.saveSuccessMessage = null; }, 6000);
+    }
+    try { this.cdr.detectChanges(); } catch (e) {}
+  }
+
+  cancelActiveMigration(): void {
+    if (!this.migActiveJobId) return;
+    this.apiService.cancelMigrationJob(this.migActiveJobId).subscribe({
+      next: () => {
+        this.showPopupNotification('Cancelling migration', 'Stopping cleanly after current batch...', 'info');
+      },
+      error: () => {}
+    });
+  }
+
+  private stopMigrationTimers(): void {
+    if (this.migPollHandle) {
+      clearInterval(this.migPollHandle);
+      this.migPollHandle = null;
+    }
+    if (this.migClockHandle) {
+      clearInterval(this.migClockHandle);
+      this.migClockHandle = null;
+    }
+  }
+
+  formatDurationHuman(ms?: number | null): string {
+    if (ms === null || ms === undefined || ms < 0) return 'Calculating...';
+    const totalSec = Math.floor(ms / 1000);
+    const hrs = Math.floor(totalSec / 3600);
+    const mins = Math.floor((totalSec % 3600) / 60);
+    const secs = totalSec % 60;
+    const pad = (n: number) => n.toString().padStart(2, '0');
+    if (hrs > 0) return `${hrs}h ${pad(mins)}m ${pad(secs)}s`;
+    return `${pad(mins)}:${pad(secs)}`;
+  }
+
+  loadMigrationHistory(): void {
+    if (!this.apiConnected) return;
+    this.apiService.getMigrationHistory().subscribe({
+      next: (list: MigrationJobHistory[]) => {
+        this.migHistory = list || [];
+        try { this.cdr.detectChanges(); } catch (e) {}
+      },
+      error: () => {}
+    });
+  }
+
+  downloadMigrationDdl(script: string, fileName = 'migration_ddl.sql'): void {
+    if (!script) return;
+    const blob = new Blob([script], { type: 'application/sql' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    a.click();
+    URL.revokeObjectURL(url);
   }
 }

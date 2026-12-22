@@ -39,8 +39,12 @@ builder.Services.AddScoped<ITenantRepository, TenantRepository>();
 builder.Services.AddScoped<IAuditLogRepository, AuditLogRepository>();
 builder.Services.AddScoped<IReportRepository, ReportRepository>();
 builder.Services.AddScoped<IDatabaseBackupRepository, DatabaseBackupRepository>();
+builder.Services.AddScoped<IDatabaseBridgeRepository, DatabaseBridgeRepository>();
+builder.Services.AddScoped<IBridgeIntegrationRepository, BridgeIntegrationRepository>();
+builder.Services.AddScoped<IMigrationJobRepository, MigrationJobRepository>();
 builder.Services.AddScoped<IAuditLogger, AuditLogger>();
 builder.Services.AddSingleton<IMaskingService, MaskingService>();
+builder.Services.AddSingleton<IFederatedQueryExecutor, SqliteMemoryFederatedExecutor>();
 
 // 3. Register DB Providers Strategy Pattern
 builder.Services.AddScoped<IDbProvider, SqliteProvider>();
@@ -60,11 +64,16 @@ builder.Services.AddScoped<IAuthAppService, AuthAppService>();
 builder.Services.AddScoped<IImportExportAppService, ImportExportAppService>();
 builder.Services.AddScoped<IReportingAppService, ReportingAppService>();
 builder.Services.AddScoped<IBackupRestoreAppService, BackupRestoreAppService>();
+builder.Services.AddScoped<IDatabaseBridgeAppService, DatabaseBridgeAppService>();
+builder.Services.AddScoped<IBridgeIntegrationAppService, BridgeIntegrationAppService>();
+builder.Services.AddScoped<IDataMigrationAppService, DataMigrationAppService>();
+builder.Services.AddHostedService<DBMSOnline.Api.Services.BridgeSyncSchedulerHostedService>();
 builder.Services.AddHttpClient();
 builder.Services.AddScoped<IGeminiCopilotService, GeminiCopilotService>();
 
 // 4b. Register SignalR Hubs
 builder.Services.AddSignalR();
+builder.Services.AddSingleton<IMigrationProgressNotifier, DBMSOnline.Api.Hubs.SignalRMigrationNotifier>();
 
 // 5. Register FluentValidation
 builder.Services.AddValidatorsFromAssemblyContaining<ConnectionRequestDtoValidator>();
@@ -134,6 +143,130 @@ using (var scope = app.Services.CreateScope())
 {
     var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
     dbContext.Database.EnsureCreated();
+
+    // Ensure new Bridge & Migration tables exist even on pre-existing metadata DBs
+    dbContext.Database.ExecuteSqlRaw(@"
+        CREATE TABLE IF NOT EXISTS DatabaseBridges (
+            Id TEXT NOT NULL PRIMARY KEY,
+            TenantId TEXT NOT NULL,
+            Name TEXT NOT NULL,
+            Description TEXT NOT NULL,
+            SourceConnectionId TEXT NOT NULL,
+            SourceDatabase TEXT NOT NULL,
+            TargetConnectionId TEXT NOT NULL,
+            TargetDatabase TEXT NOT NULL,
+            SyncDirection TEXT NOT NULL,
+            TableMappingsJson TEXT NOT NULL,
+            Status TEXT NOT NULL,
+            LastSyncedAt TEXT NULL,
+            LastSyncRows INTEGER NOT NULL,
+            LastSyncMessage TEXT NOT NULL,
+            CreatedAt TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS MigrationJobs (
+            Id TEXT NOT NULL PRIMARY KEY,
+            TenantId TEXT NOT NULL,
+            SourceConnectionId TEXT NOT NULL,
+            SourceConnectionName TEXT NOT NULL,
+            SourceDatabaseType INTEGER NOT NULL,
+            SourceDatabase TEXT NOT NULL,
+            TargetConnectionId TEXT NOT NULL,
+            TargetConnectionName TEXT NOT NULL,
+            TargetDatabaseType INTEGER NOT NULL,
+            TargetDatabase TEXT NOT NULL,
+            ConflictMode TEXT NOT NULL,
+            MigrateSchema INTEGER NOT NULL,
+            MigrateData INTEGER NOT NULL,
+            Status TEXT NOT NULL,
+            TablesTotal INTEGER NOT NULL,
+            TablesSucceeded INTEGER NOT NULL,
+            TotalRowsMigrated INTEGER NOT NULL,
+            DurationMs INTEGER NOT NULL,
+            SummaryJson TEXT NOT NULL,
+            ErrorLog TEXT NOT NULL,
+            CreatedAt TEXT NOT NULL,
+            CompletedAt TEXT NULL
+        );
+        CREATE TABLE IF NOT EXISTS BridgeVirtualEndpoints (
+            Id TEXT NOT NULL PRIMARY KEY,
+            TenantId TEXT NOT NULL,
+            BridgeId TEXT NOT NULL,
+            Name TEXT NOT NULL,
+            Slug TEXT NOT NULL,
+            Description TEXT NOT NULL,
+            FederatedSql TEXT NOT NULL,
+            ApiKey TEXT NOT NULL,
+            MaxRows INTEGER NOT NULL,
+            IsEnabled INTEGER NOT NULL,
+            HitCount INTEGER NOT NULL,
+            LastCalledAt TEXT NULL,
+            LastExecutionMs INTEGER NOT NULL,
+            CreatedAt TEXT NOT NULL
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS IX_BridgeVirtualEndpoints_Slug ON BridgeVirtualEndpoints (Slug);
+        CREATE TABLE IF NOT EXISTS BridgeSyncSchedules (
+            Id TEXT NOT NULL PRIMARY KEY,
+            TenantId TEXT NOT NULL,
+            BridgeId TEXT NOT NULL,
+            Name TEXT NOT NULL,
+            Direction TEXT NOT NULL,
+            SyncMode TEXT NOT NULL,
+            TableMappingsJson TEXT NOT NULL,
+            IntervalMinutes INTEGER NOT NULL,
+            IsEnabled INTEGER NOT NULL,
+            WebhookUrl TEXT NOT NULL,
+            WebhookSecret TEXT NOT NULL,
+            NotifyOnFailureOnly INTEGER NOT NULL,
+            NextRunAt TEXT NOT NULL,
+            LastRunAt TEXT NULL,
+            LastRunStatus TEXT NOT NULL,
+            LastRowsSynced INTEGER NOT NULL,
+            LastDurationMs INTEGER NOT NULL,
+            LastError TEXT NOT NULL,
+            TotalRuns INTEGER NOT NULL,
+            CreatedAt TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS BridgeSyncRunLogs (
+            Id TEXT NOT NULL PRIMARY KEY,
+            ScheduleId TEXT NOT NULL,
+            BridgeId TEXT NOT NULL,
+            TriggerType TEXT NOT NULL,
+            Status TEXT NOT NULL,
+            RowsSynced INTEGER NOT NULL,
+            DurationMs INTEGER NOT NULL,
+            Message TEXT NOT NULL,
+            ErrorsJson TEXT NOT NULL,
+            WebhookSent INTEGER NOT NULL,
+            WebhookStatusCode INTEGER NULL,
+            WebhookMessage TEXT NOT NULL,
+            StartedAt TEXT NOT NULL,
+            CompletedAt TEXT NOT NULL
+        );
+    ");
+
+    // Seed secondary local SQLite warehouse DB for live Cross-DB Bridge & Migration testing
+    string warehouseDbPath = Path.Combine(AppContext.BaseDirectory, "demo_warehouse.db");
+    using (var whConn = new SqliteConnection($"Data Source={warehouseDbPath}"))
+    {
+        whConn.Open();
+        using var whCmd = whConn.CreateCommand();
+        whCmd.CommandText = @"
+            CREATE TABLE IF NOT EXISTS AccountTiers (
+                Id INTEGER PRIMARY KEY AUTOINCREMENT,
+                CompanyName TEXT NOT NULL,
+                Tier TEXT NOT NULL,
+                AccountManager TEXT NOT NULL,
+                AnnualContractValue REAL NOT NULL
+            );
+            INSERT OR IGNORE INTO AccountTiers (Id, CompanyName, Tier, AccountManager, AnnualContractValue) VALUES
+            (1, 'Acme Global Corp', 'Platinum', 'Marcus Vance', 240000.00),
+            (2, 'CyberNet Solutions', 'Gold', 'Elena Rostova', 115000.00),
+            (3, 'Apex Financial Group', 'Platinum', 'Marcus Vance', 310000.00),
+            (4, 'Nova Logistics Ltd', 'Silver', 'Samantha Reed', 65000.00),
+            (5, 'Starlight Media Tech', 'Gold', 'Elena Rostova', 142000.00);
+        ";
+        whCmd.ExecuteNonQuery();
+    }
 
     // Create rich enterprise sample demo SQLite database file if not exists
     string demoDbPath = Path.Combine(AppContext.BaseDirectory, "demo_dbms.db");
@@ -482,6 +615,29 @@ using (var scope = app.Services.CreateScope())
             }
         );
 
+        dbContext.SaveChanges();
+    }
+
+    // Ensure secondary local Analytics Warehouse SQLite connection is registered for immediate Bridge & Migration testing
+    string whPathCheck = Path.Combine(AppContext.BaseDirectory, "demo_warehouse.db");
+    if (!dbContext.SavedConnections.Any(c => c.Name == "Analytics Warehouse Demo DB"))
+    {
+        dbContext.SavedConnections.Add(new SavedConnection
+        {
+            Id = Guid.NewGuid(),
+            TenantId = Guid.Parse("00000000-0000-0000-0000-000000000001"),
+            CreatedByUserId = Guid.Parse("11111111-1111-1111-1111-111111111111"),
+            Name = "Analytics Warehouse Demo DB",
+            DatabaseType = DatabaseType.Sqlite,
+            AuthType = AuthType.BasicPassword,
+            Host = "localhost",
+            DatabaseName = whPathCheck,
+            Username = "admin",
+            IsReadOnly = false,
+            EnforceSsl = false,
+            CreatedAt = DateTime.UtcNow,
+            UpdatedAt = DateTime.UtcNow
+        });
         dbContext.SaveChanges();
     }
 }

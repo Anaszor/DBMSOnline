@@ -233,6 +233,52 @@ public class MySqlProvider : IDbProvider
         };
     }
 
+    public async Task StreamTableRowsAsync(
+        SavedConnection connection,
+        string databaseName,
+        string tableName,
+        int batchSize,
+        Func<List<Dictionary<string, object?>>, Task> onBatch,
+        string decryptedPassword,
+        string decryptedConnectionString,
+        System.Threading.CancellationToken cancellationToken = default)
+    {
+        string cs = BuildConnectionString(connection, databaseName, decryptedPassword, decryptedConnectionString);
+        using var conn = new MySqlConnection(cs);
+        await conn.OpenAsync(cancellationToken);
+
+        string quotedTable = QuoteMySqlTable(tableName);
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = 0;
+        cmd.CommandText = $"SELECT * FROM {quotedTable};";
+
+        using var reader = await cmd.ExecuteReaderAsync(CommandBehavior.SequentialAccess, cancellationToken);
+        int fieldCount = reader.FieldCount;
+        var fieldNames = new string[fieldCount];
+        for (int i = 0; i < fieldCount; i++)
+            fieldNames[i] = reader.GetName(i);
+
+        var batch = new List<Dictionary<string, object?>>(batchSize);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var row = new Dictionary<string, object?>(fieldCount);
+            for (int i = 0; i < fieldCount; i++)
+            {
+                row[fieldNames[i]] = await reader.IsDBNullAsync(i, cancellationToken) ? null : reader.GetValue(i);
+            }
+            batch.Add(row);
+
+            if (batch.Count >= batchSize)
+            {
+                await onBatch(batch);
+                batch = new List<Dictionary<string, object?>>(batchSize);
+            }
+        }
+
+        if (batch.Count > 0)
+            await onBatch(batch);
+    }
+
     public async Task<int> InsertRowAsync(SavedConnection connection, RowMutationRequestDto request, string decryptedPassword, string decryptedConnectionString)
     {
         string cs = BuildConnectionString(connection, request.DatabaseName, decryptedPassword, decryptedConnectionString);
@@ -255,6 +301,46 @@ public class MySqlProvider : IDbProvider
 
         cmd.CommandText = $"INSERT INTO `{request.TableName}` ({string.Join(", ", cols)}) VALUES ({string.Join(", ", vals)});";
         return await cmd.ExecuteNonQueryAsync();
+    }
+
+    public async Task<int> BulkInsertRowsAsync(SavedConnection connection, string databaseName, string tableName, List<string> columns, List<Dictionary<string, object?>> rows, string decryptedPassword, string decryptedConnectionString)
+    {
+        if (rows.Count == 0 || columns.Count == 0) return 0;
+
+        string cs = BuildConnectionString(connection, databaseName, decryptedPassword, decryptedConnectionString);
+        using var conn = new MySqlConnection(cs);
+        await conn.OpenAsync();
+        using var tx = await conn.BeginTransactionAsync();
+
+        string quotedTable = QuoteMySqlTable(tableName);
+        string colList = string.Join(", ", columns.Select(c => $"`{c.Replace("`", "``")}`"));
+        var paramPlaceholders = columns.Select((_, i) => $"@p{i}").ToList();
+        string sql = $"INSERT INTO {quotedTable} ({colList}) VALUES ({string.Join(", ", paramPlaceholders)});";
+
+        int totalInserted = 0;
+        const int subBatchSize = 200;
+
+        for (int offset = 0; offset < rows.Count; offset += subBatchSize)
+        {
+            using var batch = new MySqlBatch(conn, tx);
+            int end = Math.Min(offset + subBatchSize, rows.Count);
+            for (int r = offset; r < end; r++)
+            {
+                var row = rows[r];
+                var batchCmd = new MySqlBatchCommand(sql);
+                for (int c = 0; c < columns.Count; c++)
+                {
+                    row.TryGetValue(columns[c], out var val);
+                    batchCmd.Parameters.AddWithValue(paramPlaceholders[c], val ?? DBNull.Value);
+                }
+                batch.BatchCommands.Add(batchCmd);
+            }
+            await batch.ExecuteNonQueryAsync();
+            totalInserted += (end - offset);
+        }
+
+        await tx.CommitAsync();
+        return totalInserted;
     }
 
     public async Task<int> UpdateRowAsync(SavedConnection connection, RowMutationRequestDto request, string decryptedPassword, string decryptedConnectionString)

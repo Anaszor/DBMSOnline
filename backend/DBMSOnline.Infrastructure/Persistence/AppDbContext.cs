@@ -13,6 +13,11 @@ public class AppDbContext : DbContext
     public DbSet<QueryHistory> QueryHistories => Set<QueryHistory>();
     public DbSet<DatabaseBackup> DatabaseBackups => Set<DatabaseBackup>();
     public DbSet<SavedReport> SavedReports => Set<SavedReport>();
+    public DbSet<DatabaseBridge> DatabaseBridges => Set<DatabaseBridge>();
+    public DbSet<MigrationJob> MigrationJobs => Set<MigrationJob>();
+    public DbSet<BridgeVirtualEndpoint> BridgeVirtualEndpoints => Set<BridgeVirtualEndpoint>();
+    public DbSet<BridgeSyncSchedule> BridgeSyncSchedules => Set<BridgeSyncSchedule>();
+    public DbSet<BridgeSyncRunLog> BridgeSyncRunLogs => Set<BridgeSyncRunLog>();
 
     public AppDbContext(DbContextOptions<AppDbContext> options) : base(options) { }
 

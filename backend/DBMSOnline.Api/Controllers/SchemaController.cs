@@ -12,16 +12,26 @@ namespace DBMSOnline.Api.Controllers;
 public class SchemaController : ControllerBase
 {
     private readonly ISchemaAppService _schemaAppService;
+    private readonly IDataMigrationAppService _migrationAppService;
 
-    public SchemaController(ISchemaAppService schemaAppService)
+    public SchemaController(ISchemaAppService schemaAppService, IDataMigrationAppService migrationAppService)
     {
         _schemaAppService = schemaAppService;
+        _migrationAppService = migrationAppService;
     }
 
     [HttpGet("databases/{connectionId:guid}")]
     public async Task<ActionResult<DatabaseSchemaDto>> GetDatabases(Guid connectionId)
     {
         var result = await _schemaAppService.GetDatabasesAsync(connectionId);
+        return Ok(result);
+    }
+
+    [HttpPost("databases/{connectionId:guid}")]
+    public async Task<ActionResult<CreateTargetDatabaseResultDto>> CreateDatabase(Guid connectionId, [FromBody] CreateTargetDatabaseRequestDto request)
+    {
+        request.ConnectionId = connectionId;
+        var result = await _migrationAppService.CreateTargetDatabaseAsync(request);
         return Ok(result);
     }
 

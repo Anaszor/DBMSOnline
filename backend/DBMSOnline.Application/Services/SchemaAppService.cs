@@ -23,10 +23,14 @@ public class SchemaAppService : ISchemaAppService
         var provider = _providerFactory.GetProvider(conn.DatabaseType);
         var dbs = await provider.GetDatabasesAsync(conn, pass, cs);
 
+        string activeDb = (!string.IsNullOrWhiteSpace(conn.DatabaseName) && dbs.Exists(d => d.Equals(conn.DatabaseName, StringComparison.OrdinalIgnoreCase)))
+            ? dbs.Find(d => d.Equals(conn.DatabaseName, StringComparison.OrdinalIgnoreCase))!
+            : (dbs.Count > 0 ? dbs[0] : conn.DatabaseName);
+
         return new DatabaseSchemaDto
         {
             Databases = dbs,
-            ActiveDatabase = string.IsNullOrWhiteSpace(conn.DatabaseName) && dbs.Count > 0 ? dbs[0] : conn.DatabaseName
+            ActiveDatabase = activeDb
         };
     }
 

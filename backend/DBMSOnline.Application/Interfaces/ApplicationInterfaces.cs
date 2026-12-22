@@ -19,7 +19,9 @@ public interface IDbProvider
     Task<List<TableRelationDto>> GetRelationsAsync(SavedConnection connection, string databaseName, string decryptedPassword, string decryptedConnectionString);
     Task<QueryResultDto> ExecuteQueryAsync(SavedConnection connection, string databaseName, string queryText, int maxRows, int timeoutSeconds, string decryptedPassword, string decryptedConnectionString);
     Task<DataPageResultDto> GetTableDataAsync(SavedConnection connection, DataPageRequestDto request, string decryptedPassword, string decryptedConnectionString);
+    Task StreamTableRowsAsync(SavedConnection connection, string databaseName, string tableName, int batchSize, Func<List<Dictionary<string, object?>>, Task> onBatch, string decryptedPassword, string decryptedConnectionString, System.Threading.CancellationToken cancellationToken = default);
     Task<int> InsertRowAsync(SavedConnection connection, RowMutationRequestDto request, string decryptedPassword, string decryptedConnectionString);
+    Task<int> BulkInsertRowsAsync(SavedConnection connection, string databaseName, string tableName, List<string> columns, List<Dictionary<string, object?>> rows, string decryptedPassword, string decryptedConnectionString);
     Task<int> UpdateRowAsync(SavedConnection connection, RowMutationRequestDto request, string decryptedPassword, string decryptedConnectionString);
     Task<int> DeleteRowAsync(SavedConnection connection, RowMutationRequestDto request, string decryptedPassword, string decryptedConnectionString);
 }
@@ -108,4 +110,57 @@ public interface IGeminiCopilotService
 {
     Task<CopilotFixResponseDto> AutoFixQueryAsync(CopilotFixRequestDto request);
     Task<CopilotGenerateResponseDto> GenerateQueryAsync(CopilotGenerateRequestDto request);
+    Task<CopilotSuggestRelationsResponseDto> SuggestRelationsAsync(CopilotSuggestRelationsRequestDto request);
+    Task<ApplyRelationsResultDto> ApplySuggestedRelationsAsync(ApplyRelationsRequestDto request);
+}
+
+public interface IFederatedQueryExecutor
+{
+    Task<QueryResultDto> ExecuteFederatedSqlAsync(List<FederatedDataset> datasets, string rewrittenSql, int maxRows);
+}
+
+public interface IDatabaseBridgeAppService
+{
+    Task<List<DatabaseBridgeDto>> GetAllBridgesAsync();
+    Task<DatabaseBridgeDto> SaveBridgeAsync(CreateBridgeRequestDto request);
+    Task<bool> DeleteBridgeAsync(Guid id);
+    Task<BridgeHealthResultDto> TestBridgeHealthAsync(Guid id);
+    Task<BridgeFederatedQueryResultDto> ExecuteFederatedQueryAsync(BridgeFederatedQueryRequestDto request);
+    Task<BridgeSyncResultDto> SyncBridgeAsync(Guid id, BridgeSyncRequestDto request);
+    Task<BridgeNativeScriptResultDto> GenerateNativeBridgeScriptAsync(BridgeNativeScriptRequestDto request);
+}
+
+public interface IBridgeIntegrationAppService
+{
+    Task<List<BridgeEndpointDto>> GetEndpointsAsync(Guid? bridgeId = null);
+    Task<BridgeEndpointDto> SaveEndpointAsync(SaveBridgeEndpointRequestDto request);
+    Task<BridgeEndpointDto> RotateEndpointApiKeyAsync(Guid endpointId);
+    Task<BridgeEndpointDto> ToggleEndpointAsync(Guid endpointId, bool enabled);
+    Task<bool> DeleteEndpointAsync(Guid endpointId);
+    Task<(int statusCode, BridgeGatewayResponseDto body)> InvokeGatewayAsync(string slug, string? apiKey, Dictionary<string, string>? queryParams, int? limitOverride);
+
+    Task<List<BridgeSyncScheduleDto>> GetSchedulesAsync(Guid? bridgeId = null);
+    Task<BridgeSyncScheduleDto> SaveScheduleAsync(SaveBridgeSyncScheduleRequestDto request);
+    Task<BridgeSyncScheduleDto> ToggleScheduleAsync(Guid scheduleId, bool enabled);
+    Task<bool> DeleteScheduleAsync(Guid scheduleId);
+    Task<List<BridgeSyncRunLogDto>> GetRunLogsAsync(Guid? bridgeId = null, Guid? scheduleId = null, int take = 50);
+    Task<BridgeSyncRunLogDto> ExecuteScheduleNowAsync(Guid scheduleId, string triggerType = "Manual", System.Threading.CancellationToken cancellationToken = default);
+    Task<int> ProcessDueSchedulesAsync(System.Threading.CancellationToken cancellationToken = default);
+    Task<TestWebhookResultDto> TestWebhookAsync(TestWebhookRequestDto request, System.Threading.CancellationToken cancellationToken = default);
+}
+
+public interface IMigrationProgressNotifier
+{
+    Task BroadcastProgressAsync(MigrationProgressDto progress);
+}
+
+public interface IDataMigrationAppService
+{
+    Task<MigrationPlanResultDto> CreateMigrationPlanAsync(MigrationPlanRequestDto request);
+    Task<ExecuteMigrationResultDto> ExecuteMigrationAsync(ExecuteMigrationRequestDto request);
+    Task<MigrationProgressDto> StartMigrationJobAsync(ExecuteMigrationRequestDto request);
+    MigrationProgressDto? GetMigrationProgress(Guid jobId);
+    bool CancelMigrationJob(Guid jobId);
+    Task<List<MigrationJobHistoryDto>> GetMigrationHistoryAsync();
+    Task<CreateTargetDatabaseResultDto> CreateTargetDatabaseAsync(CreateTargetDatabaseRequestDto request);
 }

@@ -36,7 +36,10 @@ import {
   providedIn: 'root'
 })
 export class ApiService {
-  private readonly baseUrl = 'http://localhost:5123/api';
+  private readonly baseUrl =
+    typeof window !== 'undefined' && window.location && window.location.port !== '4200'
+      ? `${window.location.origin}/api`
+      : 'http://localhost:5123/api';
 
   constructor(private http: HttpClient) {}
 
@@ -60,6 +63,10 @@ export class ApiService {
   // Schema API
   getDatabases(connectionId: string): Observable<DatabaseSchema> {
     return this.http.get<DatabaseSchema>(`${this.baseUrl}/schema/databases/${connectionId}`);
+  }
+
+  createServerDatabase(connectionId: string, databaseName: string): Observable<any> {
+    return this.http.post<any>(`${this.baseUrl}/schema/databases/${connectionId}`, { connectionId, databaseName });
   }
 
   getTables(connectionId: string, databaseName?: string): Observable<TableSchema[]> {
@@ -208,5 +215,134 @@ export class ApiService {
 
   copilotGenerate(payload: any): Observable<any> {
     return this.http.post<any>(`${this.baseUrl}/copilot/generate`, payload);
+  }
+
+  copilotSuggestRelations(payload: any): Observable<any> {
+    return this.http.post<any>(`${this.baseUrl}/copilot/suggest-relations`, payload);
+  }
+
+  copilotApplyRelations(payload: any): Observable<any> {
+    return this.http.post<any>(`${this.baseUrl}/copilot/apply-relations`, payload);
+  }
+
+  // Cross-Database Bridge API
+  getBridges(): Observable<any[]> {
+    return this.http.get<any[]>(`${this.baseUrl}/bridge`);
+  }
+
+  saveBridge(request: any): Observable<any> {
+    return this.http.post<any>(`${this.baseUrl}/bridge`, request);
+  }
+
+  deleteBridge(id: string): Observable<boolean> {
+    return this.http.delete<boolean>(`${this.baseUrl}/bridge/${id}`);
+  }
+
+  testBridgeHealth(id: string): Observable<any> {
+    return this.http.post<any>(`${this.baseUrl}/bridge/${id}/test`, {});
+  }
+
+  executeBridgeFederatedQuery(request: any): Observable<any> {
+    return this.http.post<any>(`${this.baseUrl}/bridge/federated-query`, request);
+  }
+
+  syncBridge(id: string, request: any): Observable<any> {
+    return this.http.post<any>(`${this.baseUrl}/bridge/${id}/sync`, request);
+  }
+
+  getBridgeNativeScript(request: any): Observable<any> {
+    return this.http.post<any>(`${this.baseUrl}/bridge/native-script`, request);
+  }
+
+  // Enterprise Bridge API Gateway, Auto-Sync Schedules & Webhooks
+  getBridgeEndpoints(bridgeId?: string): Observable<any[]> {
+    const q = bridgeId ? `?bridgeId=${encodeURIComponent(bridgeId)}` : '';
+    return this.http.get<any[]>(`${this.baseUrl}/bridge/endpoints${q}`);
+  }
+
+  saveBridgeEndpoint(request: any): Observable<any> {
+    return this.http.post<any>(`${this.baseUrl}/bridge/endpoints`, request);
+  }
+
+  rotateBridgeEndpointKey(id: string): Observable<any> {
+    return this.http.post<any>(`${this.baseUrl}/bridge/endpoints/${id}/rotate-key`, {});
+  }
+
+  toggleBridgeEndpoint(id: string, enabled: boolean): Observable<any> {
+    return this.http.post<any>(`${this.baseUrl}/bridge/endpoints/${id}/toggle?enabled=${enabled}`, {});
+  }
+
+  deleteBridgeEndpoint(id: string): Observable<boolean> {
+    return this.http.delete<boolean>(`${this.baseUrl}/bridge/endpoints/${id}`);
+  }
+
+  invokeBridgeGateway(slug: string, apiKey: string, params?: Record<string, string>, limit?: number): Observable<any> {
+    return this.http.post<any>(
+      `${this.baseUrl}/bridge/gateway/${encodeURIComponent(slug)}`,
+      { params: params || {}, limit: limit || 50 },
+      { headers: { 'X-API-Key': apiKey } }
+    );
+  }
+
+  getBridgeSchedules(bridgeId?: string): Observable<any[]> {
+    const q = bridgeId ? `?bridgeId=${encodeURIComponent(bridgeId)}` : '';
+    return this.http.get<any[]>(`${this.baseUrl}/bridge/schedules${q}`);
+  }
+
+  saveBridgeSchedule(request: any): Observable<any> {
+    return this.http.post<any>(`${this.baseUrl}/bridge/schedules`, request);
+  }
+
+  toggleBridgeSchedule(id: string, enabled: boolean): Observable<any> {
+    return this.http.post<any>(`${this.baseUrl}/bridge/schedules/${id}/toggle?enabled=${enabled}`, {});
+  }
+
+  runBridgeScheduleNow(id: string): Observable<any> {
+    return this.http.post<any>(`${this.baseUrl}/bridge/schedules/${id}/run-now`, {});
+  }
+
+  deleteBridgeSchedule(id: string): Observable<boolean> {
+    return this.http.delete<boolean>(`${this.baseUrl}/bridge/schedules/${id}`);
+  }
+
+  getBridgeScheduleRuns(bridgeId?: string, scheduleId?: string): Observable<any[]> {
+    const parts: string[] = [];
+    if (bridgeId) parts.push(`bridgeId=${encodeURIComponent(bridgeId)}`);
+    if (scheduleId) parts.push(`scheduleId=${encodeURIComponent(scheduleId)}`);
+    const q = parts.length ? `?${parts.join('&')}` : '';
+    return this.http.get<any[]>(`${this.baseUrl}/bridge/schedules/runs${q}`);
+  }
+
+  testBridgeWebhook(request: { webhookUrl: string; webhookSecret?: string; bridgeId?: string; scheduleName?: string }): Observable<any> {
+    return this.http.post<any>(`${this.baseUrl}/bridge/webhooks/test`, request);
+  }
+
+  // Universal Data Migration API
+  createMigrationPlan(request: any): Observable<any> {
+    return this.http.post<any>(`${this.baseUrl}/migration/plan`, request);
+  }
+
+  executeMigration(request: any): Observable<any> {
+    return this.http.post<any>(`${this.baseUrl}/migration/execute`, request);
+  }
+
+  startMigrationJob(request: any): Observable<any> {
+    return this.http.post<any>(`${this.baseUrl}/migration/start`, request);
+  }
+
+  getMigrationProgress(jobId: string): Observable<any> {
+    return this.http.get<any>(`${this.baseUrl}/migration/progress/${jobId}`);
+  }
+
+  cancelMigrationJob(jobId: string): Observable<any> {
+    return this.http.post<any>(`${this.baseUrl}/migration/cancel/${jobId}`, {});
+  }
+
+  getMigrationHistory(): Observable<any[]> {
+    return this.http.get<any[]>(`${this.baseUrl}/migration/history`);
+  }
+
+  createMigrationTargetDatabase(request: { connectionId: string; databaseName: string }): Observable<any> {
+    return this.http.post<any>(`${this.baseUrl}/migration/create-database`, request);
   }
 }

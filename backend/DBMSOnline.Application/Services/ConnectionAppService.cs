@@ -34,17 +34,18 @@ public class ConnectionAppService : IConnectionAppService
 
     public async Task<bool> TestConnectionAsync(ConnectionRequestDto request)
     {
-        _ssrfGuard.ValidateHost(request.Host);
+        string host = (request.Host ?? string.Empty).Trim();
+        _ssrfGuard.ValidateHost(host);
         string sanitizedCs = _querySafetyService.SanitizeConnectionString(request.CustomConnectionString, request.DatabaseType);
 
         var tempConn = new SavedConnection
         {
             DatabaseType = request.DatabaseType,
             AuthType = request.AuthType,
-            Host = request.Host,
+            Host = host,
             Port = request.Port,
-            DatabaseName = request.DatabaseName,
-            Username = request.Username,
+            DatabaseName = (request.DatabaseName ?? string.Empty).Trim(),
+            Username = (request.Username ?? string.Empty).Trim(),
             IsReadOnly = request.IsReadOnly,
             EnforceSsl = request.EnforceSsl
         };
@@ -55,7 +56,8 @@ public class ConnectionAppService : IConnectionAppService
 
     public async Task<ConnectionResponseDto> SaveConnectionAsync(ConnectionRequestDto request)
     {
-        _ssrfGuard.ValidateHost(request.Host);
+        string trimmedHost = (request.Host ?? string.Empty).Trim();
+        _ssrfGuard.ValidateHost(trimmedHost);
         string sanitizedCs = _querySafetyService.SanitizeConnectionString(request.CustomConnectionString, request.DatabaseType);
 
         SavedConnection entity;
@@ -72,13 +74,13 @@ public class ConnectionAppService : IConnectionAppService
             entity = new SavedConnection { Id = Guid.NewGuid(), CreatedAt = DateTime.UtcNow };
         }
 
-        entity.Name = request.Name;
+        entity.Name = (request.Name ?? string.Empty).Trim();
         entity.DatabaseType = request.DatabaseType;
         entity.AuthType = request.AuthType;
-        entity.Host = request.Host;
+        entity.Host = trimmedHost;
         entity.Port = request.Port;
-        entity.DatabaseName = request.DatabaseName;
-        entity.Username = request.Username;
+        entity.DatabaseName = (request.DatabaseName ?? string.Empty).Trim();
+        entity.Username = (request.Username ?? string.Empty).Trim();
         entity.IsReadOnly = request.IsReadOnly;
         entity.EnforceSsl = request.EnforceSsl;
 

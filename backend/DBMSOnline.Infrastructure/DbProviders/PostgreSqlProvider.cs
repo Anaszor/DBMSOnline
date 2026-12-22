@@ -189,14 +189,14 @@ public class PostgreSqlProvider : IDbProvider
                 CASE WHEN fk.column_name IS NOT NULL THEN true ELSE false END AS is_foreign_key
             FROM information_schema.columns c
             LEFT JOIN (
-                SELECT kcu.column_name, kcu.table_name, kcu.table_schema
+                SELECT DISTINCT kcu.column_name, kcu.table_name, kcu.table_schema
                 FROM information_schema.table_constraints tc
                 JOIN information_schema.key_column_usage kcu 
                   ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema
                 WHERE tc.constraint_type = 'PRIMARY KEY'
             ) pk ON c.table_name = pk.table_name AND c.column_name = pk.column_name AND c.table_schema = pk.table_schema
             LEFT JOIN (
-                SELECT kcu.column_name, kcu.table_name, kcu.table_schema
+                SELECT DISTINCT kcu.column_name, kcu.table_name, kcu.table_schema
                 FROM information_schema.table_constraints tc
                 JOIN information_schema.key_column_usage kcu 
                   ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema
@@ -341,6 +341,54 @@ public class PostgreSqlProvider : IDbProvider
         };
     }
 
+    public async Task StreamTableRowsAsync(
+        SavedConnection connection,
+        string databaseName,
+        string tableName,
+        int batchSize,
+        Func<List<Dictionary<string, object?>>, Task> onBatch,
+        string decryptedPassword,
+        string decryptedConnectionString,
+        System.Threading.CancellationToken cancellationToken = default)
+    {
+        string cs = BuildConnectionString(connection, databaseName, decryptedPassword, decryptedConnectionString);
+        using var conn = new NpgsqlConnection(cs);
+        await conn.OpenAsync(cancellationToken);
+
+        string qualifiedTable = FormatQualifiedTableName(tableName);
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = 0;
+        cmd.CommandText = $"SELECT * FROM {qualifiedTable};";
+
+        using var reader = await cmd.ExecuteReaderAsync(CommandBehavior.SequentialAccess, cancellationToken);
+        int fieldCount = reader.FieldCount;
+        var fieldNames = new string[fieldCount];
+        for (int i = 0; i < fieldCount; i++)
+            fieldNames[i] = reader.GetName(i);
+
+        var batch = new List<Dictionary<string, object?>>(batchSize);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var row = new Dictionary<string, object?>(fieldCount);
+            for (int i = 0; i < fieldCount; i++)
+            {
+                row[fieldNames[i]] = await reader.IsDBNullAsync(i, cancellationToken) ? null : reader.GetValue(i);
+            }
+            batch.Add(row);
+
+            if (batch.Count >= batchSize)
+            {
+                await onBatch(batch);
+                batch = new List<Dictionary<string, object?>>(batchSize);
+            }
+        }
+
+        if (batch.Count > 0)
+        {
+            await onBatch(batch);
+        }
+    }
+
     public async Task<int> InsertRowAsync(SavedConnection connection, RowMutationRequestDto request, string decryptedPassword, string decryptedConnectionString)
     {
         string cs = BuildConnectionString(connection, request.DatabaseName, decryptedPassword, decryptedConnectionString);
@@ -364,6 +412,87 @@ public class PostgreSqlProvider : IDbProvider
 
         cmd.CommandText = $"INSERT INTO {qualifiedTable} ({string.Join(", ", cols)}) VALUES ({string.Join(", ", vals)});";
         return await cmd.ExecuteNonQueryAsync();
+    }
+
+    public async Task<int> BulkInsertRowsAsync(SavedConnection connection, string databaseName, string tableName, List<string> columns, List<Dictionary<string, object?>> rows, string decryptedPassword, string decryptedConnectionString)
+    {
+        if (rows.Count == 0 || columns.Count == 0) return 0;
+
+        string cs = BuildConnectionString(connection, databaseName, decryptedPassword, decryptedConnectionString);
+        using var conn = new NpgsqlConnection(cs);
+        await conn.OpenAsync();
+
+        string qualifiedTable = FormatQualifiedTableName(tableName);
+        string colList = string.Join(", ", columns.Select(c => $"\"{c.Replace("\"", "\"\"")}\""));
+
+        // Use native PostgreSQL COPY FROM STDIN (TEXT format) — 100,000+ rows/sec!
+        var sb = new System.Text.StringBuilder(rows.Count * 64);
+        using var writer = await conn.BeginTextImportAsync($"COPY {qualifiedTable} ({colList}) FROM STDIN");
+
+        foreach (var row in rows)
+        {
+            sb.Clear();
+            for (int c = 0; c < columns.Count; c++)
+            {
+                if (c > 0) sb.Append('\t');
+                row.TryGetValue(columns[c], out var val);
+                AppendPostgresCopyValue(sb, val);
+            }
+            sb.Append('\n');
+            await writer.WriteAsync(sb.ToString());
+        }
+
+        writer.Close();
+        return rows.Count;
+    }
+
+    private static void AppendPostgresCopyValue(System.Text.StringBuilder sb, object? val)
+    {
+        if (val == null || val is DBNull)
+        {
+            sb.Append(@"\N");
+            return;
+        }
+
+        if (val is bool b)
+        {
+            sb.Append(b ? 't' : 'f');
+            return;
+        }
+
+        if (val is byte[] bytes)
+        {
+            sb.Append(@"\\x");
+            sb.Append(Convert.ToHexString(bytes));
+            return;
+        }
+
+        if (val is DateTime dt)
+        {
+            sb.Append(dt.ToString("yyyy-MM-dd HH:mm:ss.ffffff", System.Globalization.CultureInfo.InvariantCulture));
+            return;
+        }
+
+        if (val is IFormattable fmt && val is not string)
+        {
+            sb.Append(fmt.ToString(null, System.Globalization.CultureInfo.InvariantCulture));
+            return;
+        }
+
+        string s = val.ToString() ?? string.Empty;
+        for (int i = 0; i < s.Length; i++)
+        {
+            char ch = s[i];
+            switch (ch)
+            {
+                case '\0': break; // Strip NUL bytes (rejected by PostgreSQL UTF8)
+                case '\\': sb.Append(@"\\"); break;
+                case '\t': sb.Append(@"\t"); break;
+                case '\n': sb.Append(@"\n"); break;
+                case '\r': sb.Append(@"\r"); break;
+                default: sb.Append(ch); break;
+            }
+        }
     }
 
     public async Task<int> UpdateRowAsync(SavedConnection connection, RowMutationRequestDto request, string decryptedPassword, string decryptedConnectionString)
@@ -436,27 +565,85 @@ public class PostgreSqlProvider : IDbProvider
         var list = new List<StoredProcedureDto>();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = @"
-            SELECT routine_schema, routine_name, routine_type, routine_definition
-            FROM information_schema.routines
-            WHERE routine_schema NOT IN ('pg_catalog', 'information_schema')
-            ORDER BY routine_type, routine_name;";
+            SELECT
+                n.nspname AS routine_schema,
+                p.proname AS routine_name,
+                CASE WHEN p.prokind = 'p' THEN 'PROCEDURE' ELSE 'FUNCTION' END AS routine_type,
+                pg_get_functiondef(p.oid) AS routine_definition,
+                pg_get_function_arguments(p.oid) AS routine_args
+            FROM pg_proc p
+            INNER JOIN pg_namespace n ON p.pronamespace = n.oid
+            WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+              AND p.prokind IN ('p', 'f')
+            ORDER BY routine_type, p.proname;";
 
         try
         {
             using var reader = await cmd.ExecuteReaderAsync();
             while (await reader.ReadAsync())
             {
-                list.Add(new StoredProcedureDto
+                var dto = new StoredProcedureDto
                 {
                     SchemaName = reader.GetString(0),
                     ProcedureName = reader.GetString(1),
                     RoutineType = reader.GetString(2),
                     Definition = reader.IsDBNull(3) ? string.Empty : reader.GetString(3)
-                });
+                };
+
+                string argsRaw = reader.IsDBNull(4) ? string.Empty : reader.GetString(4);
+                if (!string.IsNullOrWhiteSpace(argsRaw))
+                {
+                    foreach (var part in SplitTopLevelArgs(argsRaw))
+                    {
+                        string trimmed = part.Trim();
+                        if (string.IsNullOrEmpty(trimmed)) continue;
+                        bool isOut = trimmed.StartsWith("OUT ", StringComparison.OrdinalIgnoreCase)
+                            || trimmed.StartsWith("INOUT ", StringComparison.OrdinalIgnoreCase);
+                        string cleaned = System.Text.RegularExpressions.Regex.Replace(trimmed, @"^(?:INOUT|OUT|IN|VARIADIC)\s+", "", System.Text.RegularExpressions.RegexOptions.IgnoreCase).Trim();
+                        int defIdx = cleaned.IndexOf(" DEFAULT ", StringComparison.OrdinalIgnoreCase);
+                        if (defIdx > 0) cleaned = cleaned[..defIdx].Trim();
+                        int eqIdx = cleaned.IndexOf('=');
+                        if (eqIdx > 0) cleaned = cleaned[..eqIdx].Trim();
+
+                        var tokens = cleaned.Split(' ', 2, StringSplitOptions.RemoveEmptyEntries);
+                        dto.Parameters.Add(new ProcedureParameterDto
+                        {
+                            ParameterName = tokens.Length == 2 ? tokens[0].Trim('"') : $"p_{dto.Parameters.Count + 1}",
+                            DataType = tokens.Length == 2 ? tokens[1].Trim() : tokens[0].Trim()
+                        });
+                    }
+                }
+
+                list.Add(dto);
             }
         }
         catch { }
         return list;
+    }
+
+    private static List<string> SplitTopLevelArgs(string args)
+    {
+        var result = new List<string>();
+        int depth = 0;
+        bool inStr = false;
+        int start = 0;
+        for (int i = 0; i < args.Length; i++)
+        {
+            char c = args[i];
+            if (c == '\'') inStr = !inStr;
+            else if (!inStr)
+            {
+                if (c == '(') depth++;
+                else if (c == ')' && depth > 0) depth--;
+                else if (c == ',' && depth == 0)
+                {
+                    result.Add(args[start..i]);
+                    start = i + 1;
+                }
+            }
+        }
+        if (start < args.Length) result.Add(args[start..]);
+        return result;
     }
 
     public async Task<List<TableRelationDto>> GetRelationsAsync(SavedConnection connection, string databaseName, string decryptedPassword, string decryptedConnectionString)
@@ -468,15 +655,17 @@ public class PostgreSqlProvider : IDbProvider
         var list = new List<TableRelationDto>();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = @"
-            SELECT
-                tc.table_name AS PKTable,
-                kcu.column_name AS PKColumn,
-                ccu.table_name AS FKTable,
-                ccu.column_name AS FKColumn,
+            SELECT DISTINCT
+                ccu.table_name AS PKTable,
+                ccu.column_name AS PKColumn,
+                tc.table_name AS FKTable,
+                kcu.column_name AS FKColumn,
                 tc.constraint_name AS ConstraintName
             FROM information_schema.table_constraints tc
-            JOIN information_schema.key_column_usage kcu ON tc.constraint_name = kcu.constraint_name
-            JOIN information_schema.constraint_column_usage ccu ON ccu.constraint_name = tc.constraint_name
+            JOIN information_schema.key_column_usage kcu
+              ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema
+            JOIN information_schema.constraint_column_usage ccu
+              ON ccu.constraint_name = tc.constraint_name AND ccu.table_schema = tc.table_schema
             WHERE tc.constraint_type = 'FOREIGN KEY';";
 
         try

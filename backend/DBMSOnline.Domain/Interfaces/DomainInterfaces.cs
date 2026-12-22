@@ -63,3 +63,39 @@ public interface IDatabaseBackupRepository
     Task<DatabaseBackup?> GetByIdAsync(Guid id);
     Task AddAsync(DatabaseBackup backup);
 }
+
+public interface IDatabaseBridgeRepository
+{
+    Task<List<DatabaseBridge>> GetAllAsync();
+    Task<DatabaseBridge?> GetByIdAsync(Guid id);
+    Task AddAsync(DatabaseBridge bridge);
+    Task UpdateAsync(DatabaseBridge bridge);
+    Task DeleteAsync(DatabaseBridge bridge);
+}
+
+public interface IMigrationJobRepository
+{
+    Task<List<MigrationJob>> GetAllAsync();
+    Task<MigrationJob?> GetByIdAsync(Guid id);
+    Task AddAsync(MigrationJob job);
+}
+
+public interface IBridgeIntegrationRepository
+{
+    Task<List<BridgeVirtualEndpoint>> GetEndpointsAsync(Guid? bridgeId = null);
+    Task<BridgeVirtualEndpoint?> GetEndpointByIdAsync(Guid id);
+    Task<BridgeVirtualEndpoint?> GetEndpointBySlugAsync(string slug);
+    Task AddEndpointAsync(BridgeVirtualEndpoint endpoint);
+    Task UpdateEndpointAsync(BridgeVirtualEndpoint endpoint);
+    Task DeleteEndpointAsync(BridgeVirtualEndpoint endpoint);
+
+    Task<List<BridgeSyncSchedule>> GetSchedulesAsync(Guid? bridgeId = null);
+    Task<List<BridgeSyncSchedule>> GetDueSchedulesAsync(DateTime utcNow);
+    Task<BridgeSyncSchedule?> GetScheduleByIdAsync(Guid id);
+    Task AddScheduleAsync(BridgeSyncSchedule schedule);
+    Task UpdateScheduleAsync(BridgeSyncSchedule schedule);
+    Task DeleteScheduleAsync(BridgeSyncSchedule schedule);
+
+    Task<List<BridgeSyncRunLog>> GetRunLogsAsync(Guid? bridgeId = null, Guid? scheduleId = null, int take = 50);
+    Task AddRunLogAsync(BridgeSyncRunLog runLog);
+}

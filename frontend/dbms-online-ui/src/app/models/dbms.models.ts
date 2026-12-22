@@ -505,6 +505,8 @@ export interface Report {
   smallMultiplesColumn?: string;
   tooltipColumn?: string;
   pageId?: string;
+  connectionId?: string;
+  databaseName?: string;
   createdAt: string;
 }
 
@@ -579,4 +581,405 @@ export interface DashboardSaveSlot {
   width: number;
   height: number;
   data: any;
+}
+
+// --- Copilot Schema-Aware Models ---
+export interface CopilotSuggestion {
+  success: boolean;
+  fixedQuery: string;
+  explanation: string;
+  usedEngine: string;
+  activeDatabase?: string;
+  tablesScanned?: number;
+  inspectedTables?: string[];
+  error?: string;
+}
+
+export interface SuggestedRelation {
+  fkTable: string;
+  fkColumn: string;
+  pkTable: string;
+  pkColumn: string;
+  constraintName: string;
+  cardinality: '1:1' | '1:N' | 'N:M';
+  confidence: number;
+  reason: string;
+  ddlSql: string;
+  selected: boolean;
+}
+
+export interface CopilotSuggestRelationsResponse {
+  success: boolean;
+  usedEngine: string;
+  activeDatabase: string;
+  tablesScanned: number;
+  existingRelationsCount: number;
+  suggestions: SuggestedRelation[];
+  summary: string;
+  error?: string;
+}
+
+// --- Cross-Database Bridge Models ---
+export interface BridgeTableMapping {
+  sourceTable: string;
+  targetTable: string;
+  keyColumn: string;
+  columnMappings: Record<string, string>;
+}
+
+export interface CreateBridgeRequest {
+  id?: string;
+  name: string;
+  description: string;
+  sourceConnectionId: string;
+  sourceDatabase: string;
+  targetConnectionId: string;
+  targetDatabase: string;
+  syncDirection: 'OneWay' | 'BiDirectional';
+  tableMappings: BridgeTableMapping[];
+}
+
+export interface DatabaseBridge {
+  id: string;
+  name: string;
+  description: string;
+  sourceConnectionId: string;
+  sourceConnectionName: string;
+  sourceDatabaseType: DatabaseType;
+  sourceDatabase: string;
+  targetConnectionId: string;
+  targetConnectionName: string;
+  targetDatabaseType: DatabaseType;
+  targetDatabase: string;
+  syncDirection: 'OneWay' | 'BiDirectional';
+  tableMappings: BridgeTableMapping[];
+  status: string;
+  lastSyncedAt?: string;
+  lastSyncRows: number;
+  lastSyncMessage: string;
+  createdAt: string;
+}
+
+export interface BridgeHealthResult {
+  success: boolean;
+  sourceConnected: boolean;
+  sourceLatencyMs: number;
+  sourceTableCount: number;
+  sourceError: string;
+  targetConnected: boolean;
+  targetLatencyMs: number;
+  targetTableCount: number;
+  targetError: string;
+  summary: string;
+}
+
+export interface BridgeVisualJoin {
+  sourceTable: string;
+  targetTable: string;
+  sourceJoinColumn: string;
+  targetJoinColumn: string;
+  joinType: 'INNER' | 'LEFT' | 'RIGHT' | 'FULL';
+  selectedColumns?: string[];
+  whereClause?: string;
+}
+
+export interface BridgeFederatedQueryRequest {
+  bridgeId?: string;
+  sourceConnectionId?: string;
+  sourceDatabase?: string;
+  targetConnectionId?: string;
+  targetDatabase?: string;
+  federatedSql: string;
+  visualJoin?: BridgeVisualJoin;
+  maxRowsPerSide?: number;
+  resultMaxRows?: number;
+}
+
+export interface BridgeFederatedQueryResult {
+  success: boolean;
+  columns: string[];
+  rows: Record<string, any>[];
+  rowsReturned: number;
+  sourceFetchMs: number;
+  targetFetchMs: number;
+  federationMs: number;
+  totalDurationMs: number;
+  executedFederatedSql: string;
+  sourceEngine: string;
+  targetEngine: string;
+  loadedSourceTables: string[];
+  loadedTargetTables: string[];
+  errorMessage: string;
+}
+
+export interface BridgeSyncTableReport {
+  sourceTable: string;
+  targetTable: string;
+  rowsRead: number;
+  rowsWritten: number;
+  success: boolean;
+  message: string;
+}
+
+export interface BridgeSyncResult {
+  success: boolean;
+  totalRowsSynced: number;
+  durationMs: number;
+  message: string;
+  tableReports: BridgeSyncTableReport[];
+  errors: string[];
+}
+
+export interface BridgeNativeScriptResult {
+  architectureTitle: string;
+  summary: string;
+  primaryScriptTitle: string;
+  primaryScript: string;
+  alternativeScriptTitle: string;
+  alternativeScript: string;
+  prerequisites: string[];
+}
+
+// --- Universal Data Migration Models ---
+export interface MigrationColumnMapping {
+  sourceColumn: string;
+  targetColumn: string;
+  sourceDataType: string;
+  targetDataType: string;
+  canonicalType: string;
+  isPrimaryKey: boolean;
+  isNullable: boolean;
+  isAutoIncrement: boolean;
+  maxLength: number;
+  warning?: string;
+}
+
+export interface MigrationTablePlan {
+  sourceTable: string;
+  targetTable: string;
+  selected: boolean;
+  estimatedRows: number;
+  columns: MigrationColumnMapping[];
+  generatedTargetDdl: string;
+  warnings: string[];
+  expanded?: boolean;
+}
+
+export interface MigrationPlanRequest {
+  sourceConnectionId: string;
+  sourceDatabase: string;
+  targetConnectionId: string;
+  targetDatabase: string;
+  selectedTables?: string[];
+}
+
+export interface MigrationObjectPlan {
+  objectType: 'View' | 'Index' | 'StoredProcedure' | 'Function' | 'Trigger';
+  name: string;
+  targetName: string;
+  parentTable: string;
+  selected: boolean;
+  sourceDefinition: string;
+  translatedTargetDdl: string;
+  warning?: string;
+  expanded?: boolean;
+}
+
+export interface MigrationObjectExecutionReport {
+  objectType: string;
+  name: string;
+  targetName: string;
+  success: boolean;
+  durationMs: number;
+  message: string;
+  error?: string;
+}
+
+export interface MigrationPlanResult {
+  success: boolean;
+  sourceEngine: string;
+  targetEngine: string;
+  sourceDatabase: string;
+  targetDatabase: string;
+  totalTables: number;
+  totalEstimatedRows: number;
+  foreignKeysCount?: number;
+  indexesCount?: number;
+  viewsCount?: number;
+  storedProceduresCount?: number;
+  functionsCount?: number;
+  triggersCount?: number;
+  tables: MigrationTablePlan[];
+  objects?: MigrationObjectPlan[];
+  globalWarnings: string[];
+  fullMigrationScriptPreview: string;
+  errorMessage?: string;
+}
+
+export interface ExecuteMigrationRequest {
+  sourceConnectionId: string;
+  sourceDatabase: string;
+  targetConnectionId: string;
+  targetDatabase: string;
+  migrateSchema: boolean;
+  migrateData: boolean;
+  conflictMode: 'CreateIfNotExists' | 'DropAndRecreate' | 'TruncateAndLoad' | 'AppendOnly';
+  batchSize: number;
+  continueOnError: boolean;
+  tables: MigrationTablePlan[];
+}
+
+export interface MigrationTableExecutionReport {
+  sourceTable: string;
+  targetTable: string;
+  schemaCreated: boolean;
+  rowsRead: number;
+  rowsMigrated: number;
+  durationMs: number;
+  success: boolean;
+  message: string;
+  errors: string[];
+}
+
+export interface ExecuteMigrationResult {
+  jobId: string;
+  success: boolean;
+  status: string;
+  sourceEngine: string;
+  targetEngine: string;
+  tablesTotal: number;
+  tablesSucceeded: number;
+  objectsTotal?: number;
+  objectsSucceeded?: number;
+  totalRowsMigrated: number;
+  durationMs: number;
+  message: string;
+  tableReports: MigrationTableExecutionReport[];
+  objectReports?: MigrationObjectExecutionReport[];
+  generatedDdlScript: string;
+  errors: string[];
+}
+
+export interface MigrationJobHistory {
+  id: string;
+  sourceConnectionName: string;
+  sourceDatabaseType: DatabaseType;
+  sourceDatabase: string;
+  targetConnectionName: string;
+  targetDatabaseType: DatabaseType;
+  targetDatabase: string;
+  conflictMode: string;
+  migrateSchema: boolean;
+  migrateData: boolean;
+  status: string;
+  tablesTotal: number;
+  tablesSucceeded: number;
+  totalRowsMigrated: number;
+  durationMs: number;
+  errorLog: string;
+  createdAt: string;
+  completedAt?: string;
+  tableReports: MigrationTableExecutionReport[];
+}
+
+export interface MigrationProgress {
+  jobId: string;
+  status: 'Running' | 'Completed' | 'PartialSuccess' | 'Failed' | 'Cancelled';
+  sourceEngine: string;
+  targetEngine: string;
+  sourceDatabase: string;
+  targetDatabase: string;
+  currentTable: string;
+  tablesCompleted: number;
+  tablesTotal: number;
+  rowsProcessed: number;
+  totalEstimatedRows: number;
+  percentComplete: number;
+  elapsedMs: number;
+  estimatedRemainingMs?: number | null;
+  rowsPerSecond: number;
+  message: string;
+  result?: ExecuteMigrationResult | null;
+}
+
+// --- Enterprise Bridge API Gateway, Scheduler & Webhook Models ---
+export interface BridgeEndpoint {
+  id: string;
+  bridgeId: string;
+  bridgeName: string;
+  name: string;
+  slug: string;
+  description: string;
+  federatedSql: string;
+  apiKey: string;
+  maxRows: number;
+  isEnabled: boolean;
+  hitCount: number;
+  lastCalledAt?: string;
+  lastExecutionMs: number;
+  createdAt: string;
+  parameters: string[];
+}
+
+export interface BridgeGatewayResponse {
+  success: boolean;
+  endpoint: string;
+  endpointName: string;
+  bridgeId: string;
+  sourceEngine: string;
+  targetEngine: string;
+  rowsReturned: number;
+  totalDurationMs: number;
+  columns: string[];
+  data: Record<string, any>[];
+  errorMessage?: string;
+  timestampUtc: string;
+}
+
+export interface BridgeSyncSchedule {
+  id: string;
+  bridgeId: string;
+  bridgeName: string;
+  name: string;
+  direction: 'Forward' | 'Reverse';
+  syncMode: 'Overwrite' | 'Upsert' | 'Append';
+  tableMappings: BridgeTableMapping[];
+  intervalMinutes: number;
+  isEnabled: boolean;
+  webhookUrl: string;
+  webhookSecret: string;
+  notifyOnFailureOnly: boolean;
+  nextRunAt: string;
+  lastRunAt?: string;
+  lastRunStatus: string;
+  lastRowsSynced: number;
+  lastDurationMs: number;
+  lastError: string;
+  totalRuns: number;
+  createdAt: string;
+}
+
+export interface BridgeSyncRunLog {
+  id: string;
+  scheduleId: string;
+  bridgeId: string;
+  triggerType: string;
+  status: string;
+  rowsSynced: number;
+  durationMs: number;
+  message: string;
+  errors: string[];
+  webhookSent: boolean;
+  webhookStatusCode?: number | null;
+  webhookMessage: string;
+  startedAt: string;
+  completedAt: string;
+}
+
+export interface TestWebhookResult {
+  success: boolean;
+  statusCode?: number | null;
+  durationMs: number;
+  message: string;
+  responseSnippet: string;
 }

@@ -9,3 +9,6 @@
 *.user
 *.suo
 *.log
+backend/DBMSOnline.Api/*.db
+backend/DBMSOnline.Api/*.db-shm
+backend/DBMSOnline.Api/*.db-wal
